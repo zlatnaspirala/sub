@@ -1,0 +1,6 @@
+{
+  "name": "NodeDesk",
+  "description": "Interactive Node.js WebSocket remote desktop relay, live browser screen-sharing host/viewer, and native Node.js host agent generator.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

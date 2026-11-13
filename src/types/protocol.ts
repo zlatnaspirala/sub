@@ -1,0 +1,186 @@
+export const FRAME_PACKET_TYPE = 0x01;
+export const FRAME_HEADER_BYTES = 13;
+
+export type PeerRole = 'host' | 'viewer';
+export type HostSourceKind = 'browser-display' | 'nodejs-native' | 'sandbox';
+
+export interface SessionSummary {
+  sessionId: string;
+  hostConnected: boolean;
+  hostLabel: string;
+  hostKind: HostSourceKind;
+  remoteControlCapable: boolean;
+  viewerCount: number;
+  hasPin: boolean;
+  framesRelayed: number;
+  bytesRelayed: number;
+  inputEventsRelayed: number;
+  width: number;
+  height: number;
+  createdAt: number;
+}
+
+export interface PointerInputMessage {
+  type: 'input:pointer';
+  action: 'move' | 'down' | 'up' | 'wheel';
+  x: number;
+  y: number;
+  button?: number;
+  deltaX?: number;
+  deltaY?: number;
+  viewerId?: string;
+}
+
+export interface KeyInputMessage {
+  type: 'input:key';
+  action: 'down' | 'up';
+  key: string;
+  code: string;
+  ctrlKey?: boolean;
+  shiftKey?: boolean;
+  altKey?: boolean;
+  metaKey?: boolean;
+  viewerId?: string;
+}
+
+export interface ClipboardMessage {
+  type: 'clipboard:text';
+  text: string;
+  from?: PeerRole;
+}
+
+export interface PingMessage {
+  type: 'ping';
+  ts: number;
+}
+
+export interface PongMessage {
+  type: 'pong';
+  ts: number;
+  serverTs: number;
+}
+
+export interface JoinSessionMessage {
+  type: 'session:join';
+  sessionId: string;
+  role: PeerRole;
+  pin?: string;
+  hostLabel?: string;
+  hostKind?: HostSourceKind;
+  remoteControlCapable?: boolean;
+}
+
+export interface HostCapabilitiesMessage {
+  type: 'session:capabilities';
+  remoteControlCapable: boolean;
+  hostLabel?: string;
+}
+
+export interface SessionJoinedMessage {
+  type: 'session:joined';
+  sessionId: string;
+  role: PeerRole;
+  peerId: string;
+  hostConnected: boolean;
+  viewerCount: number;
+  hostLabel: string;
+  hostKind: HostSourceKind;
+  remoteControlCapable: boolean;
+}
+
+export interface SessionStateMessage {
+  type: 'session:state';
+  sessionId: string;
+  hostConnected: boolean;
+  viewerCount: number;
+  hostLabel: string;
+  hostKind: HostSourceKind;
+  remoteControlCapable: boolean;
+  framesRelayed: number;
+  bytesRelayed: number;
+}
+
+export interface RtcOfferMessage {
+  type: 'rtc:offer';
+  sdp: string;
+  toPeerId?: string;
+  fromPeerId?: string;
+}
+
+export interface RtcAnswerMessage {
+  type: 'rtc:answer';
+  sdp: string;
+  toPeerId: string;
+  fromPeerId?: string;
+}
+
+export interface RtcIceMessage {
+  type: 'rtc:ice';
+  candidate: unknown;
+  toPeerId?: string;
+  fromPeerId?: string;
+}
+
+export interface SessionErrorMessage {
+  type: 'session:error';
+  code: string;
+  message: string;
+}
+
+export type ClientToServerMessage =
+  | JoinSessionMessage
+  | HostCapabilitiesMessage
+  | PointerInputMessage
+  | KeyInputMessage
+  | ClipboardMessage
+  | RtcOfferMessage
+  | RtcAnswerMessage
+  | RtcIceMessage
+  | PingMessage;
+
+export type ServerToClientMessage =
+  | SessionJoinedMessage
+  | SessionStateMessage
+  | SessionErrorMessage
+  | PointerInputMessage
+  | KeyInputMessage
+  | ClipboardMessage
+  | RtcOfferMessage
+  | RtcAnswerMessage
+  | RtcIceMessage
+  | PongMessage;
+
+export function encodeFramePacket(
+  width: number,
+  height: number,
+  seq: number,
+  payload: Uint8Array,
+): Uint8Array<ArrayBuffer> {
+  const packet = new Uint8Array(FRAME_HEADER_BYTES + payload.byteLength);
+  const view = new DataView(packet.buffer);
+  view.setUint8(0, FRAME_PACKET_TYPE);
+  view.setUint32(1, width >>> 0, false);
+  view.setUint32(5, height >>> 0, false);
+  view.setUint32(9, seq >>> 0, false);
+  packet.set(payload, FRAME_HEADER_BYTES);
+  return packet;
+}
+
+export interface DecodedFramePacket {
+  width: number;
+  height: number;
+  seq: number;
+  payload: Uint8Array;
+}
+
+export function decodeFramePacket(buffer: ArrayBuffer): DecodedFramePacket | null {
+  if (buffer.byteLength <= FRAME_HEADER_BYTES) return null;
+  const view = new DataView(buffer);
+  const packetType = view.getUint8(0);
+  if (packetType !== FRAME_PACKET_TYPE) return null;
+  const width = view.getUint32(1, false);
+  const height = view.getUint32(5, false);
+  const seq = view.getUint32(9, false);
+  const payload = new Uint8Array(buffer, FRAME_HEADER_BYTES);
+  return { width, height, seq, payload };
+}
