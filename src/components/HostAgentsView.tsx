@@ -24,6 +24,7 @@ export function HostAgentsView({ defaultSessionId }: HostAgentsViewProps) {
 
   const template = AGENT_TEMPLATES.find((t) => t.id === selectedStack) ?? AGENT_TEMPLATES[0];
   const isNatRelay = selectedStack === 'nat-relay-agent';
+  const isAudioOnly = selectedStack === 'audio-only-agent';
 
   const generatedCode = useMemo(
     () =>
@@ -67,7 +68,7 @@ export function HostAgentsView({ defaultSessionId }: HostAgentsViewProps) {
             Direct Node.js &rarr; Remote Browser Host Code
           </h1>
           <p className="mt-0.5 text-xs text-zinc-400">
-            Single-process Node.js desktop servers and strict-NAT bridges. Run{' '}
+            Single-process Node.js desktop servers, strict-NAT bridges, and audio-only streamers. Run{' '}
             <code className="text-emerald-400">{template.runCmd}</code> on the target PC and open{' '}
             <code className="text-emerald-400">http://&lt;host-ip&gt;:{port}</code> from any Remote Browser.
           </p>
@@ -118,11 +119,11 @@ export function HostAgentsView({ defaultSessionId }: HostAgentsViewProps) {
 
       {/* Parameters Bar */}
       <div className="grid gap-3 rounded-lg border border-zinc-800 bg-[#0B0C0F]/90 p-3.5 backdrop-blur-sm sm:grid-cols-2 lg:grid-cols-4">
-        {isNatRelay ? (
+        {isNatRelay || isAudioOnly ? (
           <>
             <div className="space-y-1.5 lg:col-span-2">
               <label htmlFor="agent-ws-url" className="block text-xs font-medium text-zinc-400">
-                Relay WebSocket Endpoint
+                Relay WebSocket Endpoint {isAudioOnly ? '(or pass --direct for LAN Port)' : ''}
               </label>
               <input
                 id="agent-ws-url"

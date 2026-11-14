@@ -1,5 +1,6 @@
 import express from 'express';
 import http from 'node:http';
+import os from 'node:os';
 import crypto from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -13,7 +14,7 @@ import type {
   ServerToClientMessage,
   SessionSummary,
 } from './src/types/protocol.ts';
-import { FRAME_HEADER_BYTES, FRAME_PACKET_TYPE } from './src/types/protocol.ts';
+import { AUDIO_PACKET_TYPE, FRAME_HEADER_BYTES, FRAME_PACKET_TYPE } from './src/types/protocol.ts';
 import { NodeHostEngine } from './src/server/nodeHostEngine.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -33,6 +34,9 @@ interface RoomState {
   hostLabel: string;
   hostKind: HostSourceKind;
   remoteControlCapable: boolean;
+  audioCapable: boolean;
+  audioEnabled: boolean;
+  audioOnly: boolean;
   monitors: MonitorInfo[];
   activeMonitorIndex: number;
   viewers: Map<string, ClientSocketMeta>;
@@ -61,6 +65,9 @@ function broadcastRoomState(room: RoomState): void {
     hostLabel: room.hostLabel,
     hostKind: room.hostKind,
     remoteControlCapable: room.remoteControlCapable,
+    audioCapable: room.audioCapable,
+    audioEnabled: room.audioEnabled,
+    audioOnly: room.audioOnly,
     monitors: room.monitors,
     activeMonitorIndex: room.activeMonitorIndex,
     framesRelayed: room.framesRelayed,
@@ -105,6 +112,59 @@ function rawDataToBuffer(data: RawData): Buffer {
   return Buffer.from(data);
 }
 
+function createOsStatsSampler() {
+  let prevIdle = 0;
+  let prevTotal = 0;
+  let initialized = false;
+
+  return (): Extract<ServerToClientMessage, { type: 'host:stats' }> => {
+    const cpus = os.cpus();
+    let idle = 0;
+    let total = 0;
+    for (const cpu of cpus) {
+      const t = cpu.times;
+      idle += t.idle;
+      total += t.user + t.nice + t.sys + t.idle + t.irq;
+    }
+
+    const loadAvg1m = Number((os.loadavg()[0] ?? 0).toFixed(2));
+    let cpuPercent = 0;
+    if (initialized && total > prevTotal) {
+      const idleDelta = idle - prevIdle;
+      const totalDelta = total - prevTotal;
+      cpuPercent = Math.max(0, Math.min(100, Math.round((1 - idleDelta / totalDelta) * 1000) / 10));
+    } else if (cpus.length > 0) {
+      cpuPercent = Math.max(0, Math.min(100, Math.round((loadAvg1m / cpus.length) * 1000) / 10));
+    }
+    prevIdle = idle;
+    prevTotal = total;
+    initialized = true;
+
+    const totalMem = os.totalmem();
+    const freeMem = os.freemem();
+    const usedMem = Math.max(0, totalMem - freeMem);
+    const memTotalMb = Math.round(totalMem / (1024 * 1024));
+    const memUsedMb = Math.round(usedMem / (1024 * 1024));
+    const memPercent = totalMem > 0 ? Math.round((usedMem / totalMem) * 1000) / 10 : 0;
+
+    return {
+      type: 'host:stats',
+      cpuPercent,
+      loadAvg1m,
+      cpuCores: cpus.length,
+      cpuModel: (cpus[0]?.model ?? os.arch()).trim(),
+      memTotalMb,
+      memUsedMb,
+      memPercent,
+      processRssMb: Math.round(process.memoryUsage().rss / (1024 * 1024)),
+      uptimeSec: Math.round(os.uptime()),
+      platform: `${os.platform()} ${os.arch()}`,
+      hostname: os.hostname(),
+      ts: Date.now(),
+    };
+  };
+}
+
 async function startServer(): Promise<void> {
   const app = express();
   app.use(express.json());
@@ -126,6 +186,9 @@ async function startServer(): Promise<void> {
         hostLabel: room.hostLabel,
         hostKind: room.hostKind,
         remoteControlCapable: room.remoteControlCapable,
+        audioCapable: room.audioCapable,
+        audioEnabled: room.audioEnabled,
+        audioOnly: room.audioOnly,
         monitors: room.monitors,
         activeMonitorIndex: room.activeMonitorIndex,
         viewerCount: room.viewers.size,
@@ -159,6 +222,7 @@ async function startServer(): Promise<void> {
   const wss = new WebSocketServer({ noServer: true, maxPayload: 16 * 1024 * 1024 });
   const directWss = new WebSocketServer({ noServer: true, maxPayload: 16 * 1024 * 1024 });
   const nodeEngine = new NodeHostEngine();
+  const sampleHostStats = createOsStatsSampler();
   const directClients = new Set<WebSocket>();
 
   // Direct Node.js -> Remote Browser broadcast loop (dirty-frame driven + 1s clock tick)
@@ -178,6 +242,17 @@ async function startServer(): Promise<void> {
     }
   }, 1000);
 
+  // Direct Node.js loopback PCM audio broadcast loop (40 ms chunks when enabled)
+  setInterval(() => {
+    if (directClients.size === 0 || !nodeEngine.isAudioEnabled()) return;
+    const packet = nodeEngine.encodeAudioPacket(48000, 2, 40);
+    for (const client of directClients) {
+      if (client.readyState === WebSocket.OPEN && client.bufferedAmount < 512 * 1024) {
+        client.send(packet, { binary: true });
+      }
+    }
+  }, 40);
+
   directWss.on('connection', (ws: WebSocket) => {
     directClients.add(ws);
     nodeEngine.markDirty();
@@ -192,6 +267,9 @@ async function startServer(): Promise<void> {
       hostLabel: `Direct Node.js ${process.version} (${process.platform})`,
       hostKind: 'nodejs-native',
       remoteControlCapable: true,
+      audioCapable: true,
+      audioEnabled: nodeEngine.isAudioEnabled(),
+      audioOnly: false,
     });
 
     // Push immediate initial frame
@@ -207,6 +285,20 @@ async function startServer(): Promise<void> {
       }
       if (msg.type === 'ping') {
         sendJson(ws, { type: 'pong', ts: msg.ts, serverTs: Date.now() });
+      } else if (msg.type === 'audio:toggle') {
+        nodeEngine.setAudioEnabled(Boolean(msg.enabled));
+        for (const client of directClients) {
+          sendJson(client, {
+            type: 'audio:state',
+            streaming: nodeEngine.isAudioEnabled(),
+            sampleRate: 48000,
+            channels: 2,
+            bitsPerSample: 16,
+            sourceLabel: 'Node.js Loopback Synth (48 kHz Stereo)',
+          });
+        }
+      } else if (msg.type === 'host:stats-request') {
+        sendJson(ws, sampleHostStats());
       } else if (msg.type === 'input:pointer') {
         nodeEngine.handlePointer(msg);
       } else if (msg.type === 'input:key') {
@@ -252,16 +344,21 @@ async function startServer(): Promise<void> {
         if (!room) return;
 
         const buf = rawDataToBuffer(raw);
-        if (buf.byteLength > FRAME_HEADER_BYTES && buf.readUInt8(0) === FRAME_PACKET_TYPE) {
-          room.width = buf.readUInt32BE(1);
-          room.height = buf.readUInt32BE(5);
+        if (buf.byteLength > FRAME_HEADER_BYTES) {
+          const pktType = buf.readUInt8(0);
+          if (pktType === FRAME_PACKET_TYPE) {
+            room.width = buf.readUInt32BE(1);
+            room.height = buf.readUInt32BE(5);
+            room.framesRelayed += 1;
+          } else if (pktType === AUDIO_PACKET_TYPE) {
+            room.audioCapable = true;
+          }
         }
 
-        room.framesRelayed += 1;
         room.bytesRelayed += buf.byteLength;
 
         for (const viewer of room.viewers.values()) {
-          // Drop frame for congested viewers rather than queueing unbounded memory
+          // Drop frame/audio chunk for congested viewers rather than queueing unbounded memory
           if (viewer.ws.readyState === WebSocket.OPEN && viewer.ws.bufferedAmount < 2 * 1024 * 1024) {
             viewer.ws.send(buf, { binary: true });
           }
@@ -312,6 +409,9 @@ async function startServer(): Promise<void> {
             hostLabel: msg.hostLabel?.trim() || 'Desktop Host',
             hostKind: msg.hostKind ?? 'browser-display',
             remoteControlCapable: Boolean(msg.remoteControlCapable),
+            audioCapable: Boolean(msg.audioCapable),
+            audioEnabled: Boolean(msg.audioEnabled),
+            audioOnly: Boolean(msg.audioOnly),
             monitors: Array.isArray(msg.monitors) ? msg.monitors : [],
             activeMonitorIndex: typeof msg.activeMonitorIndex === 'number' ? msg.activeMonitorIndex : 0,
             viewers: new Map(),
@@ -340,6 +440,9 @@ async function startServer(): Promise<void> {
           room.hostKind = msg.hostKind ?? room.hostKind;
           room.remoteControlCapable =
             msg.remoteControlCapable ?? (room.hostKind === 'nodejs-native' || room.hostKind === 'sandbox');
+          room.audioCapable = Boolean(msg.audioCapable);
+          room.audioEnabled = Boolean(msg.audioEnabled);
+          room.audioOnly = Boolean(msg.audioOnly);
           if (Array.isArray(msg.monitors)) {
             room.monitors = msg.monitors;
           }
@@ -371,6 +474,9 @@ async function startServer(): Promise<void> {
           hostLabel: room.hostLabel,
           hostKind: room.hostKind,
           remoteControlCapable: room.remoteControlCapable,
+          audioCapable: room.audioCapable,
+          audioEnabled: room.audioEnabled,
+          audioOnly: room.audioOnly,
           monitors: room.monitors,
           activeMonitorIndex: room.activeMonitorIndex,
         });
@@ -386,6 +492,9 @@ async function startServer(): Promise<void> {
       if (msg.type === 'session:capabilities') {
         if (meta.role !== 'host') return;
         room.remoteControlCapable = Boolean(msg.remoteControlCapable);
+        if (typeof msg.audioCapable === 'boolean') room.audioCapable = msg.audioCapable;
+        if (typeof msg.audioEnabled === 'boolean') room.audioEnabled = msg.audioEnabled;
+        if (typeof msg.audioOnly === 'boolean') room.audioOnly = msg.audioOnly;
         if (msg.hostLabel?.trim()) {
           room.hostLabel = msg.hostLabel.trim();
         }
@@ -403,7 +512,9 @@ async function startServer(): Promise<void> {
         msg.type === 'input:pointer' ||
         msg.type === 'input:key' ||
         msg.type === 'monitor:select' ||
-        msg.type === 'host:command'
+        msg.type === 'audio:toggle' ||
+        msg.type === 'host:command' ||
+        msg.type === 'host:stats-request'
       ) {
         if (meta.role !== 'viewer' || !room.host) return;
         if (msg.type === 'input:pointer' || msg.type === 'input:key') {
@@ -416,7 +527,14 @@ async function startServer(): Promise<void> {
         return;
       }
 
-      if (msg.type === 'host:command-result' && meta.role === 'host') {
+      if (
+        (msg.type === 'host:command-result' || msg.type === 'audio:state' || msg.type === 'host:stats') &&
+        meta.role === 'host'
+      ) {
+        if (msg.type === 'audio:state') {
+          room.audioCapable = true;
+          room.audioEnabled = msg.streaming;
+        }
         for (const viewer of room.viewers.values()) {
           sendJson(viewer.ws, msg);
         }

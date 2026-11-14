@@ -3,6 +3,7 @@ export type AgentStackId =
   | 'direct-koffi-win32'
   | 'direct-nutjs-sharp'
   | 'nat-relay-agent'
+  | 'audio-only-agent'
   | 'signaling-bridge';
 
 export interface ArchitectureOption {
@@ -83,6 +84,19 @@ export const ARCHITECTURE_MATRIX: ArchitectureOption[] = [
     verdict: 'Hybrid / Reference',
     summary:
       'Low-latency upgrade path for 60fps video playback or gaming over WAN using hardware H.264/VP9 streams over UDP.',
+  },
+  {
+    id: 'audio-only-agent',
+    name: 'Audio-Only System Streamer (audio-host.mjs -> Web Audio API)',
+    captureLayer: 'OS Audio Loopback (WASAPI / PulseAudio parec / BlackHole)',
+    inputLayer: 'None (audio-only zero-video footprint)',
+    encoding: '0x02 Binary 48 kHz 16-bit Stereo PCM chunks',
+    clientDecoder: 'Web Audio API (AudioContext + AudioBufferSourceNode)',
+    externalBinaries: 'parec (Linux) or ffmpeg / optional naudiodon',
+    typicalLatency: '25 – 55 ms LAN/WSS',
+    verdict: 'Direct Node -> Browser',
+    summary:
+      'Dedicated lightweight Node.js audio host with zero video dependencies; streams OS loopback audio to Remote Browser over LAN or strict-NAT WSS.',
   },
 ];
 
@@ -387,6 +401,183 @@ function createWinApiDriver() {
   };
 }`;
 
+const SHARED_AUDIO_CAPTURE_DRIVER = `// --- OS System Audio Loopback Driver (0x02 Binary 48 kHz 16-bit Stereo PCM) ---
+function encodeAudioPacket(sampleRate, channels, bitsPerSample, seq, pcmBuffer) {
+  const header = Buffer.allocUnsafe(13);
+  header.writeUInt8(0x02, 0);
+  header.writeUInt32BE(sampleRate >>> 0, 1);
+  header.writeUInt16BE(channels & 0xffff, 5);
+  header.writeUInt16BE(bitsPerSample & 0xffff, 7);
+  header.writeUInt32BE(seq >>> 0, 9);
+  return Buffer.concat([header, pcmBuffer]);
+}
+
+function createSystemAudioStreamer(onPacket, onStatus) {
+  const sampleRate = 48000;
+  const channels = 2;
+  const bitsPerSample = 16;
+  const chunkBytes = 3840; // 20ms @ 48kHz stereo 16-bit
+  let seq = 0;
+  let running = false;
+  let proc = null;
+  let toneTimer = null;
+  let tonePhase = 0;
+  let pending = Buffer.alloc(0);
+  let sourceLabel = 'Standby';
+
+  function emitPcmChunk(chunk) {
+    pending = pending.length > 0 ? Buffer.concat([pending, chunk]) : chunk;
+    while (pending.length >= chunkBytes) {
+      const slice = pending.subarray(0, chunkBytes);
+      pending = pending.subarray(chunkBytes);
+      onPacket(encodeAudioPacket(sampleRate, channels, bitsPerSample, ++seq, slice));
+    }
+  }
+
+  function startTestTone(reason) {
+    if (toneTimer) return;
+    sourceLabel = reason || 'Node.js 48 kHz Stereo Synth Fallback';
+    onStatus({ streaming: true, sampleRate, channels, bitsPerSample, sourceLabel });
+    const frames = chunkBytes / (channels * 2);
+    const step = (Math.PI * 2) / sampleRate;
+    toneTimer = setInterval(() => {
+      if (!running) return;
+      const buf = Buffer.allocUnsafe(chunkBytes);
+      let off = 0;
+      for (let i = 0; i < frames; i += 1) {
+        const s = (Math.sin(tonePhase * 220) * 0.5 + Math.sin(tonePhase * 329.63) * 0.3) * 0.12;
+        const i16 = Math.max(-32768, Math.min(32767, Math.round(s * 32767)));
+        buf.writeInt16LE(i16, off);
+        buf.writeInt16LE(i16, off + 2);
+        off += 4;
+        tonePhase += step;
+      }
+      onPacket(encodeAudioPacket(sampleRate, channels, bitsPerSample, ++seq, buf));
+    }, 20);
+  }
+
+  function start(forceTestTone = false) {
+    if (running) return;
+    running = true;
+    pending = Buffer.alloc(0);
+
+    if (forceTestTone) {
+      return startTestTone('Synthetic 48 kHz Test Tone (--test-tone)');
+    }
+
+    const deviceArg = process.env.SUB_AUDIO_DEVICE;
+    let cmd = 'ffmpeg';
+    let args = [];
+
+    if (process.platform === 'linux') {
+      cmd = 'parec';
+      args = ['--format=s16le', \`--rate=\${sampleRate}\`, \`--channels=\${channels}\`, '--latency-msec=20'];
+      if (deviceArg) args.push('-d', deviceArg);
+      sourceLabel = 'Linux PulseAudio/PipeWire (parec)';
+    } else if (process.platform === 'win32') {
+      const inputDev = deviceArg || 'audio=virtual-audio-capturer';
+      args = ['-loglevel', 'error', '-f', 'dshow', '-i', inputDev, '-ac', String(channels), '-ar', String(sampleRate), '-f', 's16le', 'pipe:1'];
+      sourceLabel = \`Windows Loopback (\${inputDev})\`;
+    } else if (process.platform === 'darwin') {
+      const inputDev = deviceArg || ':BlackHole 2ch';
+      args = ['-loglevel', 'error', '-f', 'avfoundation', '-i', inputDev, '-ac', String(channels), '-ar', String(sampleRate), '-f', 's16le', 'pipe:1'];
+      sourceLabel = \`macOS CoreAudio (\${inputDev})\`;
+    } else {
+      return startTestTone(\`Unsupported audio platform (\${process.platform}) — synth fallback\`);
+    }
+
+    try {
+      proc = spawnCaptureProcess(cmd, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+      onStatus({ streaming: true, sampleRate, channels, bitsPerSample, sourceLabel });
+
+      proc.stdout.on('data', (chunk) => {
+        if (running) emitPcmChunk(chunk);
+      });
+
+      proc.stderr.on('data', (errBuf) => {
+        const msg = errBuf.toString('utf8').trim();
+        if (msg) console.warn('[audio]', msg);
+      });
+
+      proc.on('error', () => {
+        proc = null;
+        if (running) {
+          startTestTone(\`\${cmd} not found — using synth fallback (install ffmpeg/parec or set SUB_AUDIO_DEVICE)\`);
+        }
+      });
+
+      proc.on('exit', (code) => {
+        proc = null;
+        if (running && code !== 0) {
+          startTestTone(\`\${cmd} exited (\${code}) — synth fallback\`);
+        }
+      });
+    } catch {
+      startTestTone(\`Failed to spawn \${cmd} — synth fallback\`);
+    }
+  }
+
+  function stop() {
+    running = false;
+    if (toneTimer) { clearInterval(toneTimer); toneTimer = null; }
+    if (proc) { try { proc.kill('SIGTERM'); } catch {} proc = null; }
+    pending = Buffer.alloc(0);
+    onStatus({ streaming: false, sampleRate, channels, bitsPerSample, sourceLabel: 'Stopped' });
+  }
+
+  return { start, stop, isRunning: () => running };
+}`;
+
+const SHARED_HOST_STATS_DRIVER = `// --- On-Demand Host CPU & Memory Telemetry Driver (only runs when host:stats-request arrives) ---
+function createHostStatsSampler(osMod) {
+  let prevIdle = 0;
+  let prevTotal = 0;
+  let initialized = false;
+
+  return function collectHostStats() {
+    const cpus = osMod.cpus();
+    let idle = 0;
+    let total = 0;
+    for (const cpu of cpus) {
+      const t = cpu.times;
+      idle += t.idle;
+      total += t.user + t.nice + t.sys + t.idle + t.irq;
+    }
+
+    const loadAvg1m = Number((osMod.loadavg()[0] ?? 0).toFixed(2));
+    let cpuPercent = 0;
+    if (initialized && total > prevTotal) {
+      const idleDelta = idle - prevIdle;
+      const totalDelta = total - prevTotal;
+      cpuPercent = Math.max(0, Math.min(100, Math.round((1 - idleDelta / totalDelta) * 1000) / 10));
+    } else if (cpus.length > 0) {
+      cpuPercent = Math.max(0, Math.min(100, Math.round((loadAvg1m / cpus.length) * 1000) / 10));
+    }
+    prevIdle = idle;
+    prevTotal = total;
+    initialized = true;
+
+    const totalMem = osMod.totalmem();
+    const freeMem = osMod.freemem();
+    const usedMem = Math.max(0, totalMem - freeMem);
+    return {
+      type: 'host:stats',
+      cpuPercent,
+      loadAvg1m,
+      cpuCores: cpus.length,
+      cpuModel: (cpus[0]?.model ?? osMod.arch()).trim(),
+      memTotalMb: Math.round(totalMem / (1024 * 1024)),
+      memUsedMb: Math.round(usedMem / (1024 * 1024)),
+      memPercent: totalMem > 0 ? Math.round((usedMem / totalMem) * 1000) / 10 : 0,
+      processRssMb: Math.round(process.memoryUsage().rss / (1024 * 1024)),
+      uptimeSec: Math.round(osMod.uptime()),
+      platform: \`\${osMod.platform()} \${osMod.arch()}\`,
+      hostname: osMod.hostname(),
+      ts: Date.now(),
+    };
+  };
+}`;
+
 const EMBEDDED_CLIENT_HTML = `<!doctype html>
 <html>
 <head>
@@ -396,7 +587,7 @@ const EMBEDDED_CLIENT_HTML = `<!doctype html>
     body { margin: 0; background: #050507; color: #f4f4f5; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; display: flex; flex-direction: column; height: 100vh; overflow: hidden; }
     header { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 6px 12px; background: #0b0c0f; border-bottom: 1px solid #27272a; font-size: 12px; }
     .controls { display: flex; align-items: center; gap: 6px; }
-    main { flex: 1; display: flex; align-items: center; justify-content: center; overflow: hidden; padding: 4px; background: #000; }
+    main { flex: 1; display: flex; align-items: center; justify-content: center; overflow: hidden; padding: 4px; background: #000; position: relative; }
     canvas { max-width: 100%; max-height: 100%; background: #000; border: 1px solid #27272a; cursor: crosshair; touch-action: none; }
     button, select { background: #18181b; color: #f4f4f5; border: 1px solid #3f3f46; border-radius: 5px; padding: 4px 9px; cursor: pointer; font-size: 11px; font-family: inherit; }
     button.active { background: #22c55e; color: #050507; border-color: #4ade80; font-weight: 600; }
@@ -407,6 +598,7 @@ const EMBEDDED_CLIENT_HTML = `<!doctype html>
     <span id="status">Connecting to Node.js host...</span>
     <div class="controls">
       <select id="monitorSel" style="display:none"></select>
+      <button id="audioBtn">Audio: OFF</button>
       <button id="mouseBtn" class="active">Mouse Control: ON</button>
       <button id="kbdBtn" class="active">Keyboard: ON</button>
       <button id="fsBtn">Fullscreen</button>
@@ -418,13 +610,29 @@ const EMBEDDED_CLIENT_HTML = `<!doctype html>
     const ctx = canvas.getContext('2d');
     const statusEl = document.getElementById('status');
     const monitorSel = document.getElementById('monitorSel');
+    const audioBtn = document.getElementById('audioBtn');
     const mouseBtn = document.getElementById('mouseBtn');
     const kbdBtn = document.getElementById('kbdBtn');
     const fsBtn = document.getElementById('fsBtn');
     let mouseEnabled = true;
     let captureKbd = true;
+    let audioEnabled = false;
+    let audioCtx = null;
+    let nextAudioTime = 0;
     let decoding = false;
 
+    audioBtn.onclick = async () => {
+      audioEnabled = !audioEnabled;
+      if (audioEnabled) {
+        if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 48000 });
+        if (audioCtx.state === 'suspended') await audioCtx.resume();
+        nextAudioTime = audioCtx.currentTime + 0.04;
+      }
+      audioBtn.textContent = 'Audio: ' + (audioEnabled ? 'ON' : 'OFF');
+      audioBtn.classList.toggle('active', audioEnabled);
+      if (ws.readyState === 1) ws.send(JSON.stringify({ type: 'audio:toggle', enabled: audioEnabled }));
+      audioBtn.blur();
+    };
     mouseBtn.onclick = () => {
       mouseEnabled = !mouseEnabled;
       mouseBtn.textContent = 'Mouse Control: ' + (mouseEnabled ? 'ON' : 'OFF');
@@ -459,6 +667,9 @@ const EMBEDDED_CLIENT_HTML = `<!doctype html>
       if (typeof ev.data === 'string') {
         try {
           const msg = JSON.parse(ev.data);
+          if (msg.type === 'session:joined' && msg.audioOnly) {
+            statusEl.textContent = 'Connected (Audio-Only Node.js Host — Click Audio: ON to listen)';
+          }
           if (Array.isArray(msg.monitors) && msg.monitors.length > 0) {
             monitorSel.style.display = 'inline-block';
             monitorSel.innerHTML = msg.monitors.map((m) =>
@@ -469,8 +680,37 @@ const EMBEDDED_CLIENT_HTML = `<!doctype html>
         } catch {}
         return;
       }
-      if (!(ev.data instanceof ArrayBuffer) || ev.data.byteLength <= 13 || decoding) return;
+      if (!(ev.data instanceof ArrayBuffer) || ev.data.byteLength <= 13) return;
       const view = new DataView(ev.data);
+      const pktType = view.getUint8(0);
+      if (pktType === 0x02) {
+        if (!audioEnabled || !audioCtx || audioCtx.state !== 'running') return;
+        const sampleRate = view.getUint32(1, false);
+        const channels = Math.max(1, view.getUint16(5, false));
+        const bits = view.getUint16(7, false) || 16;
+        const byteCount = ev.data.byteLength - 13;
+        const frames = Math.floor(byteCount / (channels * (bits / 8)));
+        if (frames <= 0) return;
+        const pcmView = new DataView(ev.data, 13);
+        const audioBuf = audioCtx.createBuffer(channels, frames, sampleRate);
+        for (let ch = 0; ch < channels; ch++) {
+          const out = audioBuf.getChannelData(ch);
+          for (let i = 0; i < frames; i++) {
+            const off = (i * channels + ch) * 2;
+            out[i] = pcmView.getInt16(off, true) / 32768;
+          }
+        }
+        const src = audioCtx.createBufferSource();
+        src.buffer = audioBuf;
+        src.connect(audioCtx.destination);
+        const now = audioCtx.currentTime;
+        if (nextAudioTime < now + 0.01) nextAudioTime = now + 0.04;
+        if (nextAudioTime > now + 0.35) nextAudioTime = now + 0.08;
+        src.start(nextAudioTime);
+        nextAudioTime += audioBuf.duration;
+        return;
+      }
+      if (pktType !== 0x01 || decoding) return;
       const w = view.getUint32(1, false);
       const h = view.getUint32(5, false);
       const payload = new Uint8Array(ev.data, 13);
@@ -538,6 +778,8 @@ export const AGENT_TEMPLATES: AgentStackTemplate[] = [
 // 2. node desktop-host.mjs
 // 3. Open http://<HOST_IP>:${port} in any Remote Browser (or connect from sub Live Studio)
 import http from 'node:http';
+import os from 'node:os';
+import { spawn as spawnCaptureProcess } from 'node:child_process';
 import { WebSocketServer, WebSocket } from 'ws';
 import { Monitor } from 'node-screenshots';
 import koffi from 'koffi';
@@ -549,6 +791,11 @@ const PIN = ${JSON.stringify(pin)};
 const VIEWER_HTML = ${JSON.stringify(EMBEDDED_CLIENT_HTML)};
 
 ${SHARED_KOFFI_INPUT_DRIVER}
+
+${SHARED_AUDIO_CAPTURE_DRIVER}
+
+${SHARED_HOST_STATS_DRIVER}
+const collectHostStats = createHostStatsSampler(os);
 
 function encodeFramePacket(width, height, seq, jpegBuffer) {
   const header = Buffer.allocUnsafe(13);
@@ -584,6 +831,22 @@ const server = http.createServer((req, res) => {
 const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 16 * 1024 * 1024 });
 let seq = 0;
 
+const audioStreamer = createSystemAudioStreamer(
+  (packet) => {
+    for (const client of wss.clients) {
+      if (client.readyState === WebSocket.OPEN && client.bufferedAmount < 512_000) {
+        client.send(packet, { binary: true });
+      }
+    }
+  },
+  (state) => {
+    const payload = JSON.stringify({ type: 'audio:state', ...state });
+    for (const c of wss.clients) {
+      if (c.readyState === WebSocket.OPEN) c.send(payload);
+    }
+  },
+);
+
 function broadcastMonitorState() {
   const payload = JSON.stringify({
     type: 'session:state',
@@ -593,6 +856,8 @@ function broadcastMonitorState() {
     hostLabel: \`Direct Node.js (\${process.platform})\`,
     hostKind: 'nodejs-native',
     remoteControlCapable: true,
+    audioCapable: true,
+    audioEnabled: audioStreamer.isRunning(),
     monitors: monitorMeta,
     activeMonitorIndex: activeIdx,
     framesRelayed: seq,
@@ -615,6 +880,8 @@ wss.on('connection', (ws) => {
     hostLabel: \`Direct Node.js (\${process.platform})\`,
     hostKind: 'nodejs-native',
     remoteControlCapable: true,
+    audioCapable: true,
+    audioEnabled: audioStreamer.isRunning(),
     monitors: monitorMeta,
     activeMonitorIndex: activeIdx,
   }));
@@ -627,6 +894,11 @@ wss.on('connection', (ws) => {
       return;
     }
     if (PIN && msg.pin && msg.pin !== PIN) return;
+    if (msg.type === 'audio:toggle') {
+      if (msg.enabled) audioStreamer.start(process.argv.includes('--test-tone'));
+      else audioStreamer.stop();
+      return;
+    }
     if (msg.type === 'monitor:select' && monitors[msg.index]) {
       activeIdx = msg.index;
       const m = activeMonitor();
@@ -639,8 +911,16 @@ wss.on('connection', (ws) => {
       ws.send(JSON.stringify({ type: 'host:command-result', command: msg.command, ...result }));
       return;
     }
+    if (msg.type === 'host:stats-request') {
+      ws.send(JSON.stringify(collectHostStats()));
+      return;
+    }
     if (msg.type === 'input:pointer') input.pointer(msg);
     if (msg.type === 'input:key') input.key(msg);
+  });
+
+  ws.on('close', () => {
+    if (wss.clients.size === 0 && audioStreamer.isRunning()) audioStreamer.stop();
   });
 });
 
@@ -685,6 +965,7 @@ server.listen(PORT, '0.0.0.0', () => {
     generateCode: ({ port, fps }) => `// Direct Node.js -> Remote Browser (Pure koffi Win32 GDI + User32)
 // Run on Windows: npm install ws koffi sharp && node desktop-host-win32.mjs
 import http from 'node:http';
+import os from 'node:os';
 import { WebSocketServer, WebSocket } from 'ws';
 import koffi from 'koffi';
 import sharp from 'sharp';
@@ -717,6 +998,8 @@ const screenW = GetSystemMetrics(0);
 const screenH = GetSystemMetrics(1);
 
 ${SHARED_KOFFI_INPUT_DRIVER}
+${SHARED_HOST_STATS_DRIVER}
+const collectHostStats = createHostStatsSampler(os);
 const input = createInputDriver(screenW, screenH);
 const winApi = createWinApiDriver();
 
@@ -756,6 +1039,10 @@ wss.on('connection', (ws) => {
     if (msg.type === 'host:command') {
       const result = winApi.run(msg.command);
       ws.send(JSON.stringify({ type: 'host:command-result', command: msg.command, ...result }));
+      return;
+    }
+    if (msg.type === 'host:stats-request') {
+      ws.send(JSON.stringify(collectHostStats()));
       return;
     }
     if (msg.type === 'input:pointer') input.pointer(msg);
@@ -801,6 +1088,7 @@ server.listen(PORT, '0.0.0.0', () => console.log(\`Win32 Node.js Host listening 
     generateCode: ({ port, fps }) => `// Direct Node.js -> Remote Browser Server (@nut-tree-fork/nut-js + sharp)
 // Run: npm install ws @nut-tree-fork/nut-js sharp && node desktop-host-nut.mjs
 import http from 'node:http';
+import os from 'node:os';
 import { WebSocketServer, WebSocket } from 'ws';
 import { screen, mouse, keyboard, Button, Key, Point } from '@nut-tree-fork/nut-js';
 import sharp from 'sharp';
@@ -808,6 +1096,9 @@ import sharp from 'sharp';
 const PORT = ${port};
 const TARGET_FPS = ${fps};
 const VIEWER_HTML = ${JSON.stringify(EMBEDDED_CLIENT_HTML)};
+
+${SHARED_HOST_STATS_DRIVER}
+const collectHostStats = createHostStatsSampler(os);
 
 keyboard.config.autoDelayMs = 0;
 mouse.config.autoDelayMs = 0;
@@ -838,6 +1129,7 @@ wss.on('connection', (ws) => {
     if (isBinary) return;
     const msg = JSON.parse(raw.toString('utf8'));
     if (msg.type === 'ping') return ws.send(JSON.stringify({ type: 'pong', ts: msg.ts, serverTs: Date.now() }));
+    if (msg.type === 'host:stats-request') return ws.send(JSON.stringify(collectHostStats()));
     if (msg.type === 'input:pointer') {
       await mouse.setPosition(new Point(Math.round(msg.x * width), Math.round(msg.y * height)));
       const btn = msg.button === 2 ? Button.RIGHT : msg.button === 1 ? Button.MIDDLE : Button.LEFT;
@@ -900,6 +1192,8 @@ server.listen(PORT, '0.0.0.0', () => console.log(\`Direct nut-js Host listening 
     generateCode: ({ wsUrl, sessionId, pin, fps }) => `// Strict-NAT Outbound Node.js Host Agent (Node -> Outbound WSS Bridge -> Remote Browser)
 // Zero open inbound ports required on the Host PC!
 // Run: npm install ws node-screenshots koffi && node agent-nat.mjs
+import os from 'node:os';
+import { spawn as spawnCaptureProcess } from 'node:child_process';
 import WebSocket from 'ws';
 import { Monitor } from 'node-screenshots';
 import koffi from 'koffi';
@@ -910,6 +1204,11 @@ const PIN = ${JSON.stringify(pin)};
 const TARGET_FPS = ${fps};
 
 ${SHARED_KOFFI_INPUT_DRIVER}
+
+${SHARED_AUDIO_CAPTURE_DRIVER}
+
+${SHARED_HOST_STATS_DRIVER}
+const collectHostStats = createHostStatsSampler(os);
 
 function encodeFramePacket(width, height, seq, jpegBuffer) {
   const header = Buffer.allocUnsafe(13);
@@ -943,11 +1242,25 @@ function connectToBridge() {
   let timer = null;
   let capturing = false;
 
+  const audioStreamer = createSystemAudioStreamer(
+    (packet) => {
+      if (ws.readyState === WebSocket.OPEN && ws.bufferedAmount < 512_000) {
+        ws.send(packet, { binary: true });
+      }
+    },
+    (state) => {
+      if (ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({ type: 'audio:state', ...state }));
+      }
+    },
+  );
+
   ws.on('open', () => {
     console.log(\`Connected outbound to Bridge \${WS_URL} (session: \${SESSION_ID})\`);
     ws.send(JSON.stringify({
       type: 'session:join', sessionId: SESSION_ID, role: 'host', pin: PIN,
       hostLabel: \`Node.js Native (\${process.platform})\`, hostKind: 'nodejs-native', remoteControlCapable: true,
+      audioCapable: true, audioEnabled: false,
       monitors: monitorMeta, activeMonitorIndex: activeIdx,
     }));
     timer = setInterval(async () => {
@@ -968,6 +1281,11 @@ function connectToBridge() {
   ws.on('message', (data, isBinary) => {
     if (isBinary) return;
     const msg = JSON.parse(data.toString('utf8'));
+    if (msg.type === 'audio:toggle') {
+      if (msg.enabled) audioStreamer.start(process.argv.includes('--test-tone'));
+      else audioStreamer.stop();
+      return;
+    }
     if (msg.type === 'monitor:select' && monitors[msg.index]) {
       activeIdx = msg.index;
       const m = activeMonitor();
@@ -975,6 +1293,8 @@ function connectToBridge() {
       ws.send(JSON.stringify({
         type: 'session:capabilities',
         remoteControlCapable: true,
+        audioCapable: true,
+        audioEnabled: audioStreamer.isRunning(),
         monitors: monitorMeta,
         activeMonitorIndex: activeIdx,
       }));
@@ -985,12 +1305,17 @@ function connectToBridge() {
       ws.send(JSON.stringify({ type: 'host:command-result', command: msg.command, ...result }));
       return;
     }
+    if (msg.type === 'host:stats-request') {
+      ws.send(JSON.stringify(collectHostStats()));
+      return;
+    }
     if (msg.type === 'input:pointer') input.pointer(msg);
     if (msg.type === 'input:key') input.key(msg);
   });
 
   ws.on('close', () => {
     if (timer) clearInterval(timer);
+    audioStreamer.stop();
     console.log('Bridge disconnected — reconnecting in 3s...');
     setTimeout(connectToBridge, 3000);
   });
@@ -1001,6 +1326,154 @@ function connectToBridge() {
 }
 
 connectToBridge();
+`,
+  },
+  {
+    id: 'audio-only-agent',
+    title: 'Audio-Only System Streamer (Web Audio PCM)',
+    subtitle: 'Special zero-video Node.js build: captures OS system audio only & streams 48 kHz stereo PCM (Direct LAN or Strict-NAT Bridge)',
+    installCmd: 'npm install ws',
+    runCmd: 'node audio-host.mjs',
+    filename: 'audio-host.mjs',
+    platforms: 'Windows (WASAPI/dshow) · Linux (parec/PipeWire) · macOS (BlackHole)',
+    notes: [
+      'Zero screen capture or FFI dependencies — installs only ws and streams pure 0x02 48 kHz 16-bit PCM packets.',
+      'Supports both Strict-NAT Outbound Bridge (default) and Direct LAN server mode (run with --direct or PORT).',
+      'Pass --test-tone (or omit OS loopback driver) to verify Web Audio API playback immediately with a 48 kHz synth test signal.',
+    ],
+    generateCode: ({ port, wsUrl, sessionId, pin }) => `// Dedicated Audio-Only Host Streamer (Node.js -> Web Audio API)
+// Zero video/screen dependencies — captures OS loopback audio and emits 0x02 PCM packets.
+// Install: npm install ws
+// Strict-NAT Bridge mode (default): node audio-host.mjs
+// Direct LAN HTTP+WS mode:         node audio-host.mjs --direct
+// Synthetic 48kHz test signal:     node audio-host.mjs --test-tone
+import http from 'node:http';
+import os from 'node:os';
+import { spawn as spawnCaptureProcess } from 'node:child_process';
+import WebSocket, { WebSocketServer } from 'ws';
+
+const DIRECT_MODE = process.argv.includes('--direct');
+const FORCE_TEST_TONE = process.argv.includes('--test-tone');
+const PORT = ${port};
+const WS_URL = ${JSON.stringify(wsUrl)};
+const SESSION_ID = ${JSON.stringify(sessionId)};
+const PIN = ${JSON.stringify(pin)};
+const VIEWER_HTML = ${JSON.stringify(EMBEDDED_CLIENT_HTML)};
+
+${SHARED_AUDIO_CAPTURE_DRIVER}
+
+${SHARED_HOST_STATS_DRIVER}
+const collectHostStats = createHostStatsSampler(os);
+
+if (DIRECT_MODE) {
+  const server = http.createServer((_req, res) => {
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+    res.end(VIEWER_HTML);
+  });
+  const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 4 * 1024 * 1024 });
+
+  const audioStreamer = createSystemAudioStreamer(
+    (packet) => {
+      for (const c of wss.clients) {
+        if (c.readyState === WebSocket.OPEN && c.bufferedAmount < 512_000) c.send(packet, { binary: true });
+      }
+    },
+    (state) => {
+      const msg = JSON.stringify({ type: 'audio:state', ...state });
+      for (const c of wss.clients) if (c.readyState === WebSocket.OPEN) c.send(msg);
+    },
+  );
+
+  wss.on('connection', (ws) => {
+    console.log('Audio listener connected (Direct LAN)');
+    ws.send(JSON.stringify({
+      type: 'session:joined',
+      sessionId: 'audio-direct',
+      role: 'viewer',
+      peerId: 'listener-1',
+      hostConnected: true,
+      viewerCount: wss.clients.size,
+      hostLabel: \`Audio-Only Host (\${process.platform})\`,
+      hostKind: 'nodejs-native',
+      remoteControlCapable: false,
+      audioCapable: true,
+      audioEnabled: audioStreamer.isRunning(),
+      audioOnly: true,
+    }));
+
+    ws.on('message', (raw, isBinary) => {
+      if (isBinary) return;
+      const msg = JSON.parse(raw.toString('utf8'));
+      if (msg.type === 'ping') return ws.send(JSON.stringify({ type: 'pong', ts: msg.ts, serverTs: Date.now() }));
+      if (msg.type === 'host:stats-request') return ws.send(JSON.stringify(collectHostStats()));
+      if (msg.type === 'audio:toggle') {
+        if (msg.enabled) audioStreamer.start(FORCE_TEST_TONE);
+        else audioStreamer.stop();
+      }
+    });
+
+    ws.on('close', () => {
+      if (wss.clients.size === 0 && audioStreamer.isRunning()) audioStreamer.stop();
+    });
+  });
+
+  server.listen(PORT, '0.0.0.0', () => {
+    console.log(\`Audio-Only Direct Host listening on http://0.0.0.0:\${PORT}\`);
+  });
+} else {
+  function connectBridge() {
+    const ws = new WebSocket(WS_URL);
+    const audioStreamer = createSystemAudioStreamer(
+      (packet) => {
+        if (ws.readyState === WebSocket.OPEN && ws.bufferedAmount < 512_000) ws.send(packet, { binary: true });
+      },
+      (state) => {
+        if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'audio:state', ...state }));
+      },
+    );
+
+    ws.on('open', () => {
+      console.log(\`Audio-Only Host connected to bridge \${WS_URL} (session: \${SESSION_ID})\`);
+      ws.send(JSON.stringify({
+        type: 'session:join',
+        sessionId: SESSION_ID,
+        role: 'host',
+        pin: PIN,
+        hostLabel: \`Audio-Only Host (\${process.platform})\`,
+        hostKind: 'nodejs-native',
+        remoteControlCapable: false,
+        audioCapable: true,
+        audioEnabled: true,
+        audioOnly: true,
+      }));
+      // Start streaming immediately so viewers hear audio as soon as they unmute Web Audio
+      audioStreamer.start(FORCE_TEST_TONE);
+    });
+
+    ws.on('message', (raw, isBinary) => {
+      if (isBinary) return;
+      const msg = JSON.parse(raw.toString('utf8'));
+      if (msg.type === 'host:stats-request') {
+        ws.send(JSON.stringify(collectHostStats()));
+        return;
+      }
+      if (msg.type === 'audio:toggle') {
+        if (msg.enabled) audioStreamer.start(FORCE_TEST_TONE);
+        else audioStreamer.stop();
+      }
+    });
+
+    ws.on('close', () => {
+      audioStreamer.stop();
+      console.log('Bridge disconnected — reconnecting in 3s...');
+      setTimeout(connectBridge, 3000);
+    });
+
+    ws.on('error', (err) => console.error('Bridge error:', err.message));
+  }
+
+  connectBridge();
+}
 `,
   },
   {
@@ -1089,17 +1562,19 @@ wss.on('connection', (ws) => {
 
     if (!currentRoom) return;
 
-    // Route remote mouse/keyboard/monitor/Win32 command events from Viewer -> Host
+    // Route remote mouse/keyboard/monitor/audio/Win32/telemetry command events from Viewer -> Host
     if (
       (msg.type === 'input:pointer' ||
         msg.type === 'input:key' ||
         msg.type === 'monitor:select' ||
-        msg.type === 'host:command') &&
+        msg.type === 'audio:toggle' ||
+        msg.type === 'host:command' ||
+        msg.type === 'host:stats-request') &&
       role === 'viewer'
     ) {
       return sendJson(currentRoom.host, { ...msg, viewerId: peerId });
     }
-    if (msg.type === 'host:command-result' && role === 'host') {
+    if ((msg.type === 'host:command-result' || msg.type === 'audio:state' || msg.type === 'host:stats') && role === 'host') {
       for (const viewer of currentRoom.viewers.values()) sendJson(viewer, msg);
       return;
     }

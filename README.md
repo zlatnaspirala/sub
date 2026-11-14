@@ -120,15 +120,28 @@ Both the Host PC and the Remote Browser make **outbound** TLS/WebSocket connecti
 
 ---
 
-### Scenario 5: Headless Loopback Diagnostic (`NodeHostEngine`)
-Because cloud containers run headless with no physical monitor, `src/server/nodeHostEngine.ts` exposes an optional loopback diagnostic stream at `/ws/direct-node` (triggered explicitly via **Test Loopback Engine Only**) to verify binary `0x01` PNG framing and pointer/keyboard round-trips without connecting a physical PC.
+### Scenario 5: Audio-Only System Audio Stream (`audio-host.mjs` -> Web Audio API)
+**Best for:** Streaming PC system audio (`48 kHz` 16-bit stereo PCM) with zero screen capture or FFI dependencies (`npm install ws` only).
+
+```text
+[Target PC: node audio-host.mjs]  --- 0x02 Binary 48kHz Stereo PCM --->  [Browser Web Audio API AudioContext]
+```
+
+- **Strict-NAT Bridge mode (default):** `node audio-host.mjs` connects outbound via WSS to `/ws` on `sessionId`.
+- **Direct LAN mode:** `node audio-host.mjs --direct` serves an embedded Web Audio listener on `http://<HOST_IP>:8080`.
+- **Synthetic Verification Tone:** `node audio-host.mjs --test-tone` emits a clean `48 kHz` stereo chord if no OS loopback driver (`parec` / `ffmpeg` WASAPI/dshow / BlackHole) is present.
+
+---
+
+### Scenario 6: Headless Loopback Diagnostic (`NodeHostEngine`)
+Because cloud containers run headless with no physical monitor, `src/server/nodeHostEngine.ts` exposes an optional loopback diagnostic stream at `/ws/direct-node` (triggered explicitly via **Test Loopback Engine Only**) to verify binary `0x01` PNG framing, `0x02` PCM audio synthesis, and pointer/keyboard round-trips without connecting a physical PC.
 
 ---
 
 ## Wire Protocol Specification
 
-### Binary Frame Packet (`Host -> Bridge -> Viewer`)
-Every frame is sent as a binary WebSocket message (`ws.binaryType = 'arraybuffer'`), avoiding the +33% Base64 JSON overhead:
+### Binary Frame Packet (`0x01` Video · `Host -> Bridge -> Viewer`)
+Every video frame is sent as a binary WebSocket message (`ws.binaryType = 'arraybuffer'`), avoiding the +33% Base64 JSON overhead:
 
 | Offset | Size | Type | Description |
 | :--- | :--- | :--- | :--- |
@@ -138,9 +151,22 @@ Every frame is sent as a binary WebSocket message (`ws.binaryType = 'arraybuffer
 | `9` | 4 bytes | `uint32BE` | Monotonic frame sequence number |
 | `13` | `N` bytes | `bytes` | Raw encoded image bytes (JPEG, WebP, or PNG) |
 
+### Binary Audio Packet (`0x02` PCM · `Host -> Bridge -> Viewer`)
+System audio chunks use a matching 13-byte big-endian header decoded by Web Audio API (`AudioContext` + `AudioBufferSourceNode`):
+
+| Offset | Size | Type | Description |
+| :--- | :--- | :--- | :--- |
+| `0` | 1 byte | `uint8` | Packet type (`0x02` = interleaved PCM audio chunk) |
+| `1` | 4 bytes | `uint32BE` | Sample rate in Hz (e.g., `48000`) |
+| `5` | 2 bytes | `uint16BE` | Channel count (`1` = mono, `2` = stereo) |
+| `7` | 2 bytes | `uint16BE` | Bits per sample (`16` = signed `Int16LE`, `32` = `Float32LE`) |
+| `9` | 4 bytes | `uint32BE` | Monotonic audio packet sequence number |
+| `13` | `N` bytes | `bytes` | Interleaved PCM audio samples |
+
 ### JSON Control & Signaling Messages
-- **Room Join:** `{ "type": "session:join", "sessionId": "desk-main", "role": "host" | "viewer", "pin": "...", "monitors": [...], "activeMonitorIndex": 0 }`
+- **Room Join:** `{ "type": "session:join", "sessionId": "desk-main", "role": "host" | "viewer", "pin": "...", "audioCapable": true, "audioOnly": false, "monitors": [...], "activeMonitorIndex": 0 }`
 - **Monitor Switch (`Viewer -> Host`):** `{ "type": "monitor:select", "index": 0 }`
+- **Audio Transmission Toggle (`Viewer -> Host`):** `{ "type": "audio:toggle", "enabled": true }` -> `{ "type": "audio:state", "streaming": true, "sampleRate": 48000, "channels": 2 }`
 - **Pointer Input (`[0..1]` normalized):** `{ "type": "input:pointer", "action": "move" | "down" | "up" | "wheel", "x": 0.5, "y": 0.5, "button": 0, "deltaY": 0 }`
 - **Keyboard Input:** `{ "type": "input:key", "action": "down" | "up", "key": "a", "code": "KeyA", "ctrlKey": false, "shiftKey": false, "altKey": false }`
 - **Clipboard Sync:** `{ "type": "clipboard:text", "text": "..." }`

@@ -93,7 +93,7 @@ export function FeasibilityView({ onNavigate }: FeasibilityViewProps) {
               Compare direct Node.js N-API/FFI capture stacks, pure stdlib boundaries, and WebRTC transport.
             </p>
           </div>
-          <span className="font-mono text-xs text-zinc-500">5 architectures · Direct WS binary</span>
+          <span className="font-mono text-xs text-zinc-500">6 architectures · Direct WS binary</span>
         </div>
 
         <div className="overflow-x-auto rounded-lg border border-zinc-800 bg-[#0B0C0F]/90 backdrop-blur-sm">

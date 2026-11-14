@@ -1,6 +1,6 @@
 import zlib from 'node:zlib';
 import type { KeyInputMessage, PointerInputMessage } from '../types/protocol.ts';
-import { FRAME_HEADER_BYTES, FRAME_PACKET_TYPE } from '../types/protocol.ts';
+import { AUDIO_HEADER_BYTES, AUDIO_PACKET_TYPE, FRAME_HEADER_BYTES, FRAME_PACKET_TYPE } from '../types/protocol.ts';
 
 // Precompute CRC32 table for valid PNG chunks using pure built-in Node.js
 const CRC_TABLE = new Uint32Array(256);
@@ -102,6 +102,9 @@ export class NodeHostEngine {
   private readonly ihdrChunk: Buffer;
   private readonly iendChunk: Buffer;
   private seq = 0;
+  private audioSeq = 0;
+  private audioPhase = 0;
+  private audioEnabled = false;
   private dirty = true;
 
   // Interactive desktop state maintained in Node.js memory
@@ -154,6 +157,15 @@ export class NodeHostEngine {
 
   markDirty(): void {
     this.dirty = true;
+  }
+
+  setAudioEnabled(enabled: boolean): void {
+    this.audioEnabled = enabled;
+    this.dirty = true;
+  }
+
+  isAudioEnabled(): boolean {
+    return this.audioEnabled;
   }
 
   handlePointer(msg: PointerInputMessage): void {
@@ -381,6 +393,38 @@ export class NodeHostEngine {
     packet.writeUInt32BE(this.height, 5);
     packet.writeUInt32BE(this.seq, 9);
     pngBytes.copy(packet, FRAME_HEADER_BYTES);
+    return packet;
+  }
+
+  encodeAudioPacket(sampleRate = 48000, channels = 2, durationMs = 40): Buffer {
+    const frames = Math.round((sampleRate * durationMs) / 1000);
+    const pcmBytes = frames * channels * 2;
+    const packet = Buffer.allocUnsafe(AUDIO_HEADER_BYTES + pcmBytes);
+    packet.writeUInt8(AUDIO_PACKET_TYPE, 0);
+    packet.writeUInt32BE(sampleRate >>> 0, 1);
+    packet.writeUInt16BE(channels, 5);
+    packet.writeUInt16BE(16, 7);
+    packet.writeUInt32BE(++this.audioSeq >>> 0, 9);
+
+    const twoPi = Math.PI * 2;
+    const phaseStep = twoPi / sampleRate;
+    let offset = AUDIO_HEADER_BYTES;
+    for (let i = 0; i < frames; i += 1) {
+      const t = this.audioPhase;
+      // Soft diagnostic ambient chord (220Hz + 277.18Hz + 329.63Hz) at gentle level
+      const mod = 0.75 + 0.25 * Math.sin(t * 2.0);
+      const sampleFloat =
+        (Math.sin(t * 220) * 0.45 + Math.sin(t * 277.18) * 0.3 + Math.sin(t * 329.63) * 0.25) * 0.14 * mod;
+      const s16 = Math.max(-32768, Math.min(32767, Math.round(sampleFloat * 32767)));
+      for (let ch = 0; ch < channels; ch += 1) {
+        packet.writeInt16LE(s16, offset);
+        offset += 2;
+      }
+      this.audioPhase += phaseStep;
+      if (this.audioPhase > 1000 * twoPi) {
+        this.audioPhase -= 1000 * twoPi;
+      }
+    }
     return packet;
   }
 }

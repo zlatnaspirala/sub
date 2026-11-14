@@ -1,5 +1,7 @@
 export const FRAME_PACKET_TYPE = 0x01;
 export const FRAME_HEADER_BYTES = 13;
+export const AUDIO_PACKET_TYPE = 0x02;
+export const AUDIO_HEADER_BYTES = 13;
 
 export type PeerRole = 'host' | 'viewer';
 export type HostSourceKind = 'browser-display' | 'nodejs-native' | 'sandbox';
@@ -20,6 +22,9 @@ export interface SessionSummary {
   hostLabel: string;
   hostKind: HostSourceKind;
   remoteControlCapable: boolean;
+  audioCapable?: boolean;
+  audioEnabled?: boolean;
+  audioOnly?: boolean;
   monitors?: MonitorInfo[];
   activeMonitorIndex?: number;
   viewerCount: number;
@@ -61,6 +66,22 @@ export interface MonitorSelectMessage {
   viewerId?: string;
 }
 
+export interface AudioToggleMessage {
+  type: 'audio:toggle';
+  enabled: boolean;
+  viewerId?: string;
+}
+
+export interface AudioStateMessage {
+  type: 'audio:state';
+  streaming: boolean;
+  sampleRate?: number;
+  channels?: number;
+  bitsPerSample?: number;
+  sourceLabel?: string;
+  error?: string;
+}
+
 export type WinApiCommandId =
   | 'cd:open'
   | 'cd:close'
@@ -84,6 +105,27 @@ export interface HostCommandResultMessage {
   command: WinApiCommandId;
   ok: boolean;
   detail: string;
+}
+
+export interface HostStatsRequestMessage {
+  type: 'host:stats-request';
+  viewerId?: string;
+}
+
+export interface HostStatsMessage {
+  type: 'host:stats';
+  cpuPercent: number;
+  loadAvg1m: number;
+  cpuCores: number;
+  cpuModel: string;
+  memTotalMb: number;
+  memUsedMb: number;
+  memPercent: number;
+  processRssMb: number;
+  uptimeSec: number;
+  platform: string;
+  hostname: string;
+  ts: number;
 }
 
 export interface ClipboardMessage {
@@ -111,6 +153,9 @@ export interface JoinSessionMessage {
   hostLabel?: string;
   hostKind?: HostSourceKind;
   remoteControlCapable?: boolean;
+  audioCapable?: boolean;
+  audioEnabled?: boolean;
+  audioOnly?: boolean;
   monitors?: MonitorInfo[];
   activeMonitorIndex?: number;
 }
@@ -119,6 +164,9 @@ export interface HostCapabilitiesMessage {
   type: 'session:capabilities';
   remoteControlCapable: boolean;
   hostLabel?: string;
+  audioCapable?: boolean;
+  audioEnabled?: boolean;
+  audioOnly?: boolean;
   monitors?: MonitorInfo[];
   activeMonitorIndex?: number;
 }
@@ -133,6 +181,9 @@ export interface SessionJoinedMessage {
   hostLabel: string;
   hostKind: HostSourceKind;
   remoteControlCapable: boolean;
+  audioCapable?: boolean;
+  audioEnabled?: boolean;
+  audioOnly?: boolean;
   monitors?: MonitorInfo[];
   activeMonitorIndex?: number;
 }
@@ -145,6 +196,9 @@ export interface SessionStateMessage {
   hostLabel: string;
   hostKind: HostSourceKind;
   remoteControlCapable: boolean;
+  audioCapable?: boolean;
+  audioEnabled?: boolean;
+  audioOnly?: boolean;
   monitors?: MonitorInfo[];
   activeMonitorIndex?: number;
   framesRelayed: number;
@@ -184,8 +238,12 @@ export type ClientToServerMessage =
   | PointerInputMessage
   | KeyInputMessage
   | MonitorSelectMessage
+  | AudioToggleMessage
+  | AudioStateMessage
   | HostCommandMessage
   | HostCommandResultMessage
+  | HostStatsRequestMessage
+  | HostStatsMessage
   | ClipboardMessage
   | RtcOfferMessage
   | RtcAnswerMessage
@@ -199,8 +257,12 @@ export type ServerToClientMessage =
   | PointerInputMessage
   | KeyInputMessage
   | MonitorSelectMessage
+  | AudioToggleMessage
+  | AudioStateMessage
   | HostCommandMessage
   | HostCommandResultMessage
+  | HostStatsRequestMessage
+  | HostStatsMessage
   | ClipboardMessage
   | RtcOfferMessage
   | RtcAnswerMessage
@@ -240,4 +302,43 @@ export function decodeFramePacket(buffer: ArrayBuffer): DecodedFramePacket | nul
   const seq = view.getUint32(9, false);
   const payload = new Uint8Array(buffer, FRAME_HEADER_BYTES);
   return { width, height, seq, payload };
+}
+
+export function encodeAudioPacket(
+  sampleRate: number,
+  channels: number,
+  bitsPerSample: number,
+  seq: number,
+  pcmBytes: Uint8Array,
+): Uint8Array<ArrayBuffer> {
+  const packet = new Uint8Array(AUDIO_HEADER_BYTES + pcmBytes.byteLength);
+  const view = new DataView(packet.buffer);
+  view.setUint8(0, AUDIO_PACKET_TYPE);
+  view.setUint32(1, sampleRate >>> 0, false);
+  view.setUint16(5, channels & 0xffff, false);
+  view.setUint16(7, bitsPerSample & 0xffff, false);
+  view.setUint32(9, seq >>> 0, false);
+  packet.set(pcmBytes, AUDIO_HEADER_BYTES);
+  return packet;
+}
+
+export interface DecodedAudioPacket {
+  sampleRate: number;
+  channels: number;
+  bitsPerSample: number;
+  seq: number;
+  payload: Uint8Array;
+}
+
+export function decodeAudioPacket(buffer: ArrayBuffer): DecodedAudioPacket | null {
+  if (buffer.byteLength <= AUDIO_HEADER_BYTES) return null;
+  const view = new DataView(buffer);
+  const packetType = view.getUint8(0);
+  if (packetType !== AUDIO_PACKET_TYPE) return null;
+  const sampleRate = view.getUint32(1, false);
+  const channels = view.getUint16(5, false);
+  const bitsPerSample = view.getUint16(7, false);
+  const seq = view.getUint32(9, false);
+  const payload = new Uint8Array(buffer, AUDIO_HEADER_BYTES);
+  return { sampleRate, channels, bitsPerSample, seq, payload };
 }

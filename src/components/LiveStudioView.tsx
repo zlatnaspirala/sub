@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Activity,
   Bell,
   Check,
   Circle,
   Copy,
+  Cpu,
   Disc,
   Download,
   ExternalLink,
@@ -19,12 +21,17 @@ import {
   RotateCw,
   Server,
   Square,
+  Volume2,
   VolumeX,
 } from 'lucide-react';
 import { AGENT_TEMPLATES } from '../data/architectures.ts';
 import {
+  AUDIO_PACKET_TYPE,
+  decodeAudioPacket,
   decodeFramePacket,
+  type AudioStateMessage,
   type HostCommandResultMessage,
+  type HostStatsMessage,
   type KeyInputMessage,
   type MonitorInfo,
   type PeerRole,
@@ -35,6 +42,16 @@ import {
 } from '../types/protocol.ts';
 
 export type ConnectionMode = 'nat-relay' | 'direct-node';
+
+interface LatencySample {
+  id: number;
+  rtt: number | null;
+  at: number;
+}
+
+const MAX_PING_HISTORY = 32;
+const PING_INTERVAL_MS = 1000;
+const PING_TIMEOUT_MS = 4000;
 
 interface LiveStudioViewProps {
   initialRole?: PeerRole;
@@ -95,7 +112,19 @@ export function LiveStudioView({
   const [copiedCmd, setCopiedCmd] = useState(false);
   const [isRecording, setIsRecording] = useState(false);
   const [recordingSec, setRecordingSec] = useState(0);
+  const [audioEnabled, setAudioEnabled] = useState(false);
+  const [audioVolume, setAudioVolume] = useState(80);
+  const [audioCapable, setAudioCapable] = useState(false);
+  const [audioOnlyHost, setAudioOnlyHost] = useState(false);
+  const [hostAudioStreaming, setHostAudioStreaming] = useState(false);
+  const [audioFormatLabel, setAudioFormatLabel] = useState('Standby · 48 kHz Stereo');
+  const [audioLevel, setAudioLevel] = useState(0);
+  const [audioKbps, setAudioKbps] = useState(0);
   const [rttMs, setRttMs] = useState<number | null>(null);
+  const [latencyHistory, setLatencyHistory] = useState<LatencySample[]>([]);
+  const [diagnosticsEnabled, setDiagnosticsEnabled] = useState(false);
+  const [hostStats, setHostStats] = useState<HostStatsMessage | null>(null);
+  const [cpuHistory, setCpuHistory] = useState<number[]>([]);
   const [fpsActual, setFpsActual] = useState(0);
   const [kbpsActual, setKbpsActual] = useState(0);
   const [frameResolution, setFrameResolution] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
@@ -108,10 +137,20 @@ export function LiveStudioView({
   const lastMouseMoveSentRef = useRef(0);
   const frameCounterRef = useRef({ frames: 0, bytes: 0, windowStart: performance.now() });
   const pingIntervalRef = useRef<number | null>(null);
+  const pingSeqRef = useRef(0);
+  const pendingPingsRef = useRef<Map<number, number>>(new Map());
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const recordStreamRef = useRef<MediaStream | null>(null);
   const recordedChunksRef = useRef<Blob[]>([]);
   const recordTimerRef = useRef<number | null>(null);
+  const audioEnabledRef = useRef(false);
+  const audioCtxRef = useRef<AudioContext | null>(null);
+  const audioGainRef = useRef<GainNode | null>(null);
+  const audioAnalyserRef = useRef<AnalyserNode | null>(null);
+  const audioRecordDestRef = useRef<MediaStreamAudioDestinationNode | null>(null);
+  const nextAudioTimeRef = useRef(0);
+  const audioThroughputRef = useRef({ bytes: 0, windowStart: performance.now() });
+  const audioMeterRafRef = useRef<number | null>(null);
 
   const clientTabUrl = useMemo(() => {
     if (typeof window === 'undefined') return '?view=studio&client=1';
@@ -133,6 +172,11 @@ export function LiveStudioView({
     [],
   );
 
+  const audioAgentTemplate = useMemo(
+    () => AGENT_TEMPLATES.find((t) => t.id === 'audio-only-agent') ?? AGENT_TEMPLATES[0],
+    [],
+  );
+
   const handleDownloadNatAgent = useCallback(() => {
     const code = natAgentTemplate.generateCode({
       port: 8080,
@@ -151,6 +195,25 @@ export function LiveStudioView({
     a.remove();
     URL.revokeObjectURL(url);
   }, [defaultRelayWsUrl, natAgentTemplate, pin, sessionId]);
+
+  const handleDownloadAudioAgent = useCallback(() => {
+    const code = audioAgentTemplate.generateCode({
+      port: 8080,
+      wsUrl: defaultRelayWsUrl,
+      sessionId: sessionId.trim() || 'desk-main',
+      pin: pin.trim(),
+      fps: 24,
+    });
+    const blob = new Blob([code], { type: 'text/javascript;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = audioAgentTemplate.filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  }, [audioAgentTemplate, defaultRelayWsUrl, pin, sessionId]);
 
   const handleCopyNatCmd = useCallback(async () => {
     try {
@@ -238,7 +301,12 @@ export function LiveStudioView({
     const mimeType = preferredMimes.find((m) => MediaRecorder.isTypeSupported(m)) || '';
 
     try {
-      const stream = canvas.captureStream(30);
+      const videoStream = canvas.captureStream(30);
+      const audioTracks =
+        audioEnabledRef.current && audioRecordDestRef.current
+          ? audioRecordDestRef.current.stream.getAudioTracks()
+          : [];
+      const stream = new MediaStream([...videoStream.getVideoTracks(), ...audioTracks]);
       const recorder = mimeType
         ? new MediaRecorder(stream, { mimeType, videoBitsPerSecond: 4_000_000 })
         : new MediaRecorder(stream);
@@ -311,12 +379,158 @@ export function LiveStudioView({
     return `${String(mins).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
   };
 
+  const sendPing = useCallback((socket?: WebSocket | null) => {
+    const ws = socket ?? wsRef.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+
+    const nowPerf = performance.now();
+    const expiredIds: number[] = [];
+    for (const [id, sentAt] of pendingPingsRef.current.entries()) {
+      if (nowPerf - sentAt > PING_TIMEOUT_MS) {
+        expiredIds.push(id);
+      }
+    }
+    if (expiredIds.length > 0) {
+      for (const id of expiredIds) {
+        pendingPingsRef.current.delete(id);
+      }
+      setLatencyHistory((prev) => [
+        ...prev.slice(-(MAX_PING_HISTORY - expiredIds.length)),
+        ...expiredIds.map((id) => ({ id, rtt: null, at: Date.now() })),
+      ]);
+    }
+
+    pingSeqRef.current = (pingSeqRef.current + 1) % 1000;
+    const token = Date.now() * 1000 + pingSeqRef.current;
+    pendingPingsRef.current.set(token, nowPerf);
+    ws.send(JSON.stringify({ type: 'ping', ts: token }));
+  }, []);
+
+  const ensureAudioPipeline = useCallback(async () => {
+    if (typeof window === 'undefined') return null;
+    const Ctor =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!Ctor) {
+      setErrorMsg('Web Audio API (AudioContext) is not supported in this browser.');
+      return null;
+    }
+
+    let ctx = audioCtxRef.current;
+    if (!ctx) {
+      try {
+        ctx = new Ctor({ sampleRate: 48000 });
+      } catch {
+        ctx = new Ctor();
+      }
+      const gain = ctx.createGain();
+      gain.gain.value = audioVolume / 100;
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 64;
+      const recDest = ctx.createMediaStreamDestination();
+
+      gain.connect(analyser);
+      analyser.connect(ctx.destination);
+      analyser.connect(recDest);
+
+      audioCtxRef.current = ctx;
+      audioGainRef.current = gain;
+      audioAnalyserRef.current = analyser;
+      audioRecordDestRef.current = recDest;
+    }
+
+    if (ctx.state === 'suspended') {
+      await ctx.resume();
+    }
+    return ctx;
+  }, [audioVolume]);
+
+  const stopAudioMeter = useCallback(() => {
+    if (audioMeterRafRef.current !== null) {
+      cancelAnimationFrame(audioMeterRafRef.current);
+      audioMeterRafRef.current = null;
+    }
+    setAudioLevel(0);
+    setAudioKbps(0);
+  }, []);
+
+  const toggleAudio = useCallback(async () => {
+    const next = !audioEnabledRef.current;
+    if (next) {
+      const ctx = await ensureAudioPipeline();
+      if (!ctx) return;
+      nextAudioTimeRef.current = ctx.currentTime + 0.04;
+      if (audioGainRef.current) {
+        audioGainRef.current.gain.setTargetAtTime(audioVolume / 100, ctx.currentTime, 0.015);
+      }
+    } else if (audioGainRef.current && audioCtxRef.current) {
+      audioGainRef.current.gain.setTargetAtTime(0, audioCtxRef.current.currentTime, 0.015);
+      stopAudioMeter();
+    }
+
+    audioEnabledRef.current = next;
+    setAudioEnabled(next);
+
+    const ws = wsRef.current;
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({ type: 'audio:toggle', enabled: next }));
+    }
+  }, [audioVolume, ensureAudioPipeline, stopAudioMeter]);
+
+  useEffect(() => {
+    if (audioGainRef.current && audioCtxRef.current && audioEnabled) {
+      audioGainRef.current.gain.setTargetAtTime(audioVolume / 100, audioCtxRef.current.currentTime, 0.02);
+    }
+  }, [audioEnabled, audioVolume]);
+
+  useEffect(() => {
+    if (!audioEnabled) {
+      stopAudioMeter();
+      return;
+    }
+    const analyser = audioAnalyserRef.current;
+    if (!analyser) return;
+    const buf = new Uint8Array(analyser.fftSize);
+    const tick = () => {
+      analyser.getByteTimeDomainData(buf);
+      let sumSq = 0;
+      for (let i = 0; i < buf.length; i += 1) {
+        const norm = (buf[i] - 128) / 128;
+        sumSq += norm * norm;
+      }
+      const rms = Math.sqrt(sumSq / buf.length);
+      setAudioLevel(Math.min(100, Math.round(rms * 240)));
+      audioMeterRafRef.current = requestAnimationFrame(tick);
+    };
+    audioMeterRafRef.current = requestAnimationFrame(tick);
+    return () => {
+      if (audioMeterRafRef.current !== null) {
+        cancelAnimationFrame(audioMeterRafRef.current);
+        audioMeterRafRef.current = null;
+      }
+    };
+  }, [audioEnabled, stopAudioMeter]);
+
   const disconnectWs = useCallback(() => {
     stopRecording();
+    stopAudioMeter();
+    audioEnabledRef.current = false;
+    setAudioEnabled(false);
+    setHostAudioStreaming(false);
+    setAudioCapable(false);
+    setAudioOnlyHost(false);
+    if (audioCtxRef.current) {
+      void audioCtxRef.current.close().catch(() => {});
+      audioCtxRef.current = null;
+      audioGainRef.current = null;
+      audioAnalyserRef.current = null;
+      audioRecordDestRef.current = null;
+    }
     if (pingIntervalRef.current !== null) {
       window.clearInterval(pingIntervalRef.current);
       pingIntervalRef.current = null;
     }
+    pendingPingsRef.current.clear();
     if (wsRef.current) {
       wsRef.current.close();
       wsRef.current = null;
@@ -326,15 +540,32 @@ export function LiveStudioView({
     setHostConnected(false);
     setMonitors([]);
     setRttMs(null);
+    setLatencyHistory([]);
+    setDiagnosticsEnabled(false);
+    setHostStats(null);
+    setCpuHistory([]);
     setFpsActual(0);
     setKbpsActual(0);
-  }, [stopRecording]);
+  }, [stopAudioMeter, stopRecording]);
 
   useEffect(() => {
     return () => {
       disconnectWs();
     };
   }, [disconnectWs]);
+
+  const requestHostStats = useCallback(() => {
+    const ws = wsRef.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    ws.send(JSON.stringify({ type: 'host:stats-request' }));
+  }, []);
+
+  useEffect(() => {
+    if (!diagnosticsEnabled || wsState !== 'connected' || !hostConnected) return;
+    requestHostStats();
+    const timer = window.setInterval(requestHostStats, 1500);
+    return () => window.clearInterval(timer);
+  }, [diagnosticsEnabled, hostConnected, requestHostStats, wsState]);
 
   const updateThroughputStats = useCallback((bytesAdded: number) => {
     const now = performance.now();
@@ -390,15 +621,74 @@ export function LiveStudioView({
         }
 
         pingIntervalRef.current = window.setInterval(() => {
-          if (ws.readyState === WebSocket.OPEN) {
-            ws.send(JSON.stringify({ type: 'ping', ts: Date.now() }));
-          }
-        }, 2000);
-        ws.send(JSON.stringify({ type: 'ping', ts: Date.now() }));
+          sendPing(ws);
+        }, PING_INTERVAL_MS);
+        sendPing(ws);
       };
 
       ws.onmessage = async (event) => {
         if (event.data instanceof ArrayBuffer) {
+          if (event.data.byteLength <= 13) return;
+          const pktType = new DataView(event.data).getUint8(0);
+
+          if (pktType === AUDIO_PACKET_TYPE) {
+            const audioPkt = decodeAudioPacket(event.data);
+            if (!audioPkt) return;
+
+            setAudioCapable(true);
+            setHostAudioStreaming(true);
+            setAudioFormatLabel(`${Math.round(audioPkt.sampleRate / 1000)} kHz · ${audioPkt.channels === 1 ? 'Mono' : 'Stereo'} PCM`);
+
+            const nowPerf = performance.now();
+            const bucket = audioThroughputRef.current;
+            bucket.bytes += event.data.byteLength;
+            const elapsed = (nowPerf - bucket.windowStart) / 1000;
+            if (elapsed >= 1) {
+              setAudioKbps(Math.round((bucket.bytes * 8) / 1000 / elapsed));
+              bucket.bytes = 0;
+              bucket.windowStart = nowPerf;
+            }
+
+            const ctx = audioCtxRef.current;
+            const gain = audioGainRef.current;
+            if (!audioEnabledRef.current || !ctx || !gain || ctx.state !== 'running') return;
+
+            const bytesPerSample = audioPkt.bitsPerSample === 32 ? 4 : 2;
+            const frameCount = Math.floor(audioPkt.payload.byteLength / (audioPkt.channels * bytesPerSample));
+            if (frameCount <= 0) return;
+
+            const pcmView = new DataView(
+              audioPkt.payload.buffer,
+              audioPkt.payload.byteOffset,
+              audioPkt.payload.byteLength,
+            );
+            const audioBuf = ctx.createBuffer(audioPkt.channels, frameCount, audioPkt.sampleRate);
+            for (let ch = 0; ch < audioPkt.channels; ch += 1) {
+              const out = audioBuf.getChannelData(ch);
+              for (let i = 0; i < frameCount; i += 1) {
+                const byteOff = (i * audioPkt.channels + ch) * bytesPerSample;
+                out[i] =
+                  bytesPerSample === 4
+                    ? pcmView.getFloat32(byteOff, true)
+                    : pcmView.getInt16(byteOff, true) / 32768;
+              }
+            }
+
+            const src = ctx.createBufferSource();
+            src.buffer = audioBuf;
+            src.connect(gain);
+
+            const now = ctx.currentTime;
+            if (nextAudioTimeRef.current < now + 0.01) {
+              nextAudioTimeRef.current = now + 0.04;
+            } else if (nextAudioTimeRef.current > now + 0.35) {
+              nextAudioTimeRef.current = now + 0.08;
+            }
+            src.start(nextAudioTimeRef.current);
+            nextAudioTimeRef.current += audioBuf.duration;
+            return;
+          }
+
           const packet = decodeFramePacket(event.data);
           if (!packet) return;
 
@@ -439,29 +729,63 @@ export function LiveStudioView({
         }
 
         if (msg.type === 'pong') {
-          setRttMs(Math.max(1, Date.now() - msg.ts));
+          const sentPerf = pendingPingsRef.current.get(msg.ts);
+          pendingPingsRef.current.delete(msg.ts);
+          const measuredRtt =
+            sentPerf !== undefined
+              ? Math.max(1, Math.round(performance.now() - sentPerf))
+              : Math.max(1, Math.round(Date.now() - msg.ts));
+          setRttMs(measuredRtt);
+          setLatencyHistory((prev) => [
+            ...prev.slice(-(MAX_PING_HISTORY - 1)),
+            { id: msg.ts, rtt: measuredRtt, at: Date.now() },
+          ]);
         } else if (msg.type === 'session:joined') {
           setPeerId(msg.peerId);
           setHostConnected(msg.hostConnected);
           setHostLabel(msg.hostLabel);
           setRemoteControlCapable(msg.remoteControlCapable);
+          setAudioCapable(Boolean(msg.audioCapable));
+          setHostAudioStreaming(Boolean(msg.audioEnabled));
+          setAudioOnlyHost(Boolean(msg.audioOnly));
           if (Array.isArray(msg.monitors)) setMonitors(msg.monitors);
           if (typeof msg.activeMonitorIndex === 'number') setActiveMonitorIndex(msg.activeMonitorIndex);
         } else if (msg.type === 'session:state') {
           setHostConnected(msg.hostConnected);
           setHostLabel(msg.hostLabel);
           setRemoteControlCapable(msg.remoteControlCapable);
+          setAudioCapable(Boolean(msg.audioCapable));
+          setHostAudioStreaming(Boolean(msg.audioEnabled));
+          setAudioOnlyHost(Boolean(msg.audioOnly));
           if (Array.isArray(msg.monitors)) setMonitors(msg.monitors);
           if (typeof msg.activeMonitorIndex === 'number') setActiveMonitorIndex(msg.activeMonitorIndex);
+        } else if (msg.type === 'audio:state') {
+          const aState = msg as AudioStateMessage;
+          setAudioCapable(true);
+          setHostAudioStreaming(aState.streaming);
+          if (aState.sourceLabel) {
+            setAudioFormatLabel(aState.sourceLabel);
+          }
+          if (aState.error) {
+            setErrorMsg(aState.error);
+          }
         } else if (msg.type === 'host:command-result') {
           const res = msg as HostCommandResultMessage;
           setWinApiFeedback({ ok: res.ok, text: res.detail });
+        } else if (msg.type === 'host:stats') {
+          setHostStats(msg);
+          setCpuHistory((prev) => [...prev.slice(-19), msg.cpuPercent]);
         } else if (msg.type === 'session:error') {
           setErrorMsg(msg.message);
         }
       };
 
       ws.onclose = () => {
+        if (pingIntervalRef.current !== null) {
+          window.clearInterval(pingIntervalRef.current);
+          pingIntervalRef.current = null;
+        }
+        pendingPingsRef.current.clear();
         setWsState('disconnected');
         setHostConnected(false);
       };
@@ -474,7 +798,7 @@ export function LiveStudioView({
         );
       };
     },
-    [defaultRelayWsUrl, disconnectWs, onSessionIdChange, pin, updateThroughputStats],
+    [defaultRelayWsUrl, disconnectWs, onSessionIdChange, pin, sendPing, updateThroughputStats],
   );
 
   // Auto-connect to the selected real remote desktop session/host on mount
@@ -625,6 +949,103 @@ export function LiveStudioView({
     };
   }, [captureKeyboard, emitKey, wsState]);
 
+  const latencyStats = useMemo(() => {
+    const valid = latencyHistory.filter((s): s is LatencySample & { rtt: number } => s.rtt !== null);
+    const lost = latencyHistory.length - valid.length;
+    const lossPct = latencyHistory.length > 0 ? Math.round((lost / latencyHistory.length) * 100) : 0;
+
+    if (valid.length === 0) {
+      return {
+        min: null as number | null,
+        max: null as number | null,
+        avg: null as number | null,
+        jitter: null as number | null,
+        lossPct,
+        scaleCeiling: 120,
+        tier:
+          wsState === 'connected'
+            ? {
+                label: 'PROBING',
+                bars: 0,
+                textClass: 'text-amber-300',
+                barClass: 'bg-amber-400',
+                summary: 'Measuring initial WebSocket round-trip samples...',
+              }
+            : {
+                label: 'OFFLINE',
+                bars: 0,
+                textClass: 'text-zinc-500',
+                barClass: 'bg-zinc-600',
+                summary: 'Connect to measure live WebSocket ping, jitter, and packet loss.',
+              },
+      };
+    }
+
+    let min = Infinity;
+    let max = 0;
+    let sum = 0;
+    let jitterSum = 0;
+
+    for (let i = 0; i < valid.length; i += 1) {
+      const v = valid[i].rtt;
+      if (v < min) min = v;
+      if (v > max) max = v;
+      sum += v;
+      if (i > 0) {
+        jitterSum += Math.abs(v - valid[i - 1].rtt);
+      }
+    }
+
+    const avg = Math.round(sum / valid.length);
+    const jitter = valid.length > 1 ? Math.round(jitterSum / (valid.length - 1)) : 0;
+    const latest = rttMs ?? valid[valid.length - 1].rtt;
+    const scaleCeiling = Math.max(100, Math.ceil((max * 1.2) / 20) * 20);
+
+    let tier = {
+      label: 'OPTIMAL',
+      bars: 4,
+      textClass: 'text-emerald-400',
+      barClass: 'bg-emerald-400',
+      summary: 'Low RTT & minimal jitter — 60 Hz mouse & keystrokes respond near-instantly.',
+    };
+
+    if (lossPct > 10 || latest > 180 || jitter > 60) {
+      tier = {
+        label: 'POOR',
+        bars: 1,
+        textClass: 'text-rose-400',
+        barClass: 'bg-rose-400',
+        summary: 'High latency or dropped probes — expect input lag; lower stream FPS or switch to LAN.',
+      };
+    } else if (latest > 95 || jitter > 35 || lossPct > 0) {
+      tier = {
+        label: 'FAIR',
+        bars: 2,
+        textClass: 'text-amber-400',
+        barClass: 'bg-amber-400',
+        summary: 'Elevated latency/jitter — desktop viewing steady, rapid cursor drags slightly delayed.',
+      };
+    } else if (latest > 45 || jitter > 18) {
+      tier = {
+        label: 'GOOD',
+        bars: 3,
+        textClass: 'text-emerald-300',
+        barClass: 'bg-emerald-400',
+        summary: 'Healthy bridge connection — responsive mouse/keyboard and smooth frame pacing.',
+      };
+    }
+
+    return {
+      min,
+      max,
+      avg,
+      jitter,
+      lossPct,
+      scaleCeiling,
+      tier,
+    };
+  }, [latencyHistory, rttMs, wsState]);
+
   const waitingForRealHost = frameResolution.w === 0;
 
   return (
@@ -732,7 +1153,22 @@ export function LiveStudioView({
               </span>
             </span>
             <span className="text-zinc-600">·</span>
-            <span>RTT {rttMs !== null ? `${rttMs} ms` : '—'}</span>
+            <span className="inline-flex items-center gap-1.5" title={latencyStats.tier.summary}>
+              <span className="inline-flex items-end gap-[2px] h-3" aria-hidden="true">
+                {[1, 2, 3, 4].map((bar) => (
+                  <span
+                    key={bar}
+                    style={{ height: `${bar * 3}px` }}
+                    className={`w-[3px] rounded-[1px] transition-colors ${
+                      bar <= latencyStats.tier.bars ? latencyStats.tier.barClass : 'bg-zinc-700'
+                    }`}
+                  />
+                ))}
+              </span>
+              <span className={latencyStats.tier.textClass}>
+                {rttMs !== null ? `${rttMs} ms` : '— ms'}
+              </span>
+            </span>
             <span className="text-zinc-600">·</span>
             <span>{fpsActual} fps</span>
             <span className="text-zinc-600">·</span>
@@ -818,6 +1254,11 @@ export function LiveStudioView({
                 )}
                 <span className="text-zinc-600">·</span>
                 <span className="font-mono tabular-nums">Frames: {totalFrames}</span>
+                <span className="text-zinc-600">·</span>
+                <span className={`inline-flex items-center gap-1 font-mono tabular-nums ${latencyStats.tier.textClass}`}>
+                  <Activity className="h-3 w-3 shrink-0" />
+                  <span>{rttMs !== null ? `${rttMs}ms` : '—'}</span>
+                </span>
               </div>
 
               <div className="flex flex-wrap items-center gap-1.5">
@@ -838,6 +1279,28 @@ export function LiveStudioView({
                     </select>
                   </label>
                 )}
+
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.currentTarget.blur();
+                    void toggleAudio();
+                  }}
+                  disabled={wsState !== 'connected'}
+                  title={
+                    audioEnabled
+                      ? 'Mute Web Audio playback and stop host audio capture'
+                      : 'Enable Web Audio API playback & request host system audio stream'
+                  }
+                  className={`inline-flex items-center gap-1 rounded border px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                    audioEnabled
+                      ? 'border-emerald-400 bg-emerald-500 text-zinc-950 font-semibold'
+                      : 'border-zinc-700 bg-[#050507] text-zinc-300 hover:bg-zinc-800'
+                  }`}
+                >
+                  {audioEnabled ? <Volume2 className="h-3 w-3" /> : <VolumeX className="h-3 w-3" />}
+                  <span>{audioEnabled ? 'Audio: ON' : 'Audio: OFF'}</span>
+                </button>
 
                 <button
                   type="button"
@@ -985,101 +1448,186 @@ export function LiveStudioView({
                 } w-full cursor-crosshair bg-black object-contain touch-none focus:outline-none focus:border-emerald-500/60`}
               />
 
-              {waitingForRealHost && (
-                <div className="absolute inset-0 flex items-center justify-center p-4 bg-[#050507]/90">
-                  <div className="w-full max-w-xl rounded-lg border border-zinc-800 bg-[#0B0C0F] p-4 space-y-3">
+              {waitingForRealHost && hostConnected && audioOnlyHost ? (
+                <div className="absolute inset-0 flex items-center justify-center p-4 bg-[#050507]/95">
+                  <div className="w-full max-w-md rounded-lg border border-emerald-500/40 bg-[#0B0C0F] p-5 space-y-4">
                     <div className="flex items-center justify-between gap-2">
                       <div className="flex items-center gap-2">
-                        <MonitorIcon className="h-4 w-4 text-emerald-400" />
-                        <h2 className="text-sm font-semibold text-zinc-100">
-                          {mode === 'nat-relay'
-                            ? `Waiting for Real PC on Session "${sessionId}"`
-                            : 'Connect to Direct Node.js Host on Target PC'}
-                        </h2>
+                        {audioEnabled ? (
+                          <Volume2 className="h-5 w-5 text-emerald-400 animate-pulse" />
+                        ) : (
+                          <VolumeX className="h-5 w-5 text-zinc-400" />
+                        )}
+                        <div>
+                          <h2 className="text-sm font-semibold text-zinc-100">{hostLabel}</h2>
+                          <p className="font-mono text-[11px] text-emerald-400">
+                            Audio-Only Mode · {audioFormatLabel}
+                          </p>
+                        </div>
                       </div>
-                      <span className="font-mono text-[11px] text-emerald-400">
-                        {wsState === 'connected' ? 'Bridge Ready' : wsState}
+                      <span className="font-mono text-xs tabular-nums text-zinc-300">
+                        {audioKbps > 0 ? `${audioKbps} kbps` : hostAudioStreaming ? 'PCM Ready' : 'Idle'}
                       </span>
                     </div>
 
-                    <p className="text-xs leading-relaxed text-zinc-300">
-                      This web app runs in a headless cloud container with no physical monitor. To share a{' '}
-                      <strong className="text-zinc-100">real full-screen desktop with OS mouse &amp; keyboard control</strong>,
-                      run the native Node.js host on your Windows, macOS, or Linux machine:
-                    </p>
-
-                    {mode === 'nat-relay' ? (
-                      <>
-                        <div className="rounded-md border border-zinc-800 bg-[#050507] p-2.5 space-y-1.5">
-                          <div className="flex items-center justify-between text-[11px] text-zinc-400">
-                            <span>1. Download pre-configured agent (auto-connects to this URL)</span>
-                            <button
-                              type="button"
-                              onClick={() => void handleCopyNatCmd()}
-                              className="inline-flex items-center gap-1 text-emerald-400 hover:text-emerald-300 cursor-pointer"
-                            >
-                              {copiedCmd ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
-                              <span>{copiedCmd ? 'Copied' : 'Copy Command'}</span>
-                            </button>
-                          </div>
-                          <pre className="overflow-x-auto font-mono text-xs text-emerald-400">
-                            {natAgentTemplate.installCmd} && {natAgentTemplate.runCmd}
-                          </pre>
-                        </div>
-
-                        <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <button
-                              type="button"
-                              onClick={handleDownloadNatAgent}
-                              className="inline-flex items-center gap-1.5 rounded-md bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-emerald-400 cursor-pointer"
-                            >
-                              <Download className="h-3.5 w-3.5" />
-                              <span>Download agent-nat.mjs</span>
-                            </button>
-                            {onNavigateToAgents && (
-                              <button
-                                type="button"
-                                onClick={onNavigateToAgents}
-                                className="rounded-md border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-800 cursor-pointer"
-                              >
-                                View All Host Scripts
-                              </button>
-                            )}
-                          </div>
-
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setMode('direct-node');
-                              setDirectWsUrl(defaultLoopbackWsUrl);
-                              connectViewer('direct-node', defaultLoopbackWsUrl);
-                            }}
-                            className="text-[11px] text-zinc-500 hover:text-zinc-300 underline cursor-pointer"
-                          >
-                            Test Loopback Engine Only
-                          </button>
-                        </div>
-                      </>
-                    ) : (
-                      <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                        <p className="font-mono text-xs text-zinc-400">
-                          Run <span className="text-emerald-400">node desktop-host.mjs</span> on your PC, enter its{' '}
-                          <span className="text-zinc-200">ws://&lt;ip&gt;:8080/ws</span> above, and click Connect.
-                        </p>
-                        {onNavigateToAgents && (
-                          <button
-                            type="button"
-                            onClick={onNavigateToAgents}
-                            className="rounded-md bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-emerald-400 cursor-pointer"
-                          >
-                            Get desktop-host.mjs
-                          </button>
-                        )}
+                    <div className="rounded border border-zinc-800 bg-[#050507] p-3 space-y-2">
+                      <div className="flex items-end justify-between gap-1 h-12">
+                        {Array.from({ length: 24 }).map((_, idx) => {
+                          const threshold = ((idx + 1) / 24) * 100;
+                          const active = audioEnabled && audioLevel >= threshold * 0.7;
+                          const barH = audioEnabled
+                            ? Math.max(16, Math.min(100, audioLevel * (0.5 + ((idx % 5) * 0.14))))
+                            : 14;
+                          return (
+                            <div
+                              key={idx}
+                              style={{ height: `${barH}%` }}
+                              className={`flex-1 rounded-[1px] transition-all duration-75 ${
+                                active ? 'bg-emerald-400' : 'bg-zinc-800'
+                              }`}
+                            />
+                          );
+                        })}
                       </div>
-                    )}
+                      <div className="flex items-center justify-between font-mono text-[10px] text-zinc-500">
+                        <span>Web Audio API (AudioContext 48 kHz)</span>
+                        <span>Level {audioLevel}%</span>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-3">
+                      <button
+                        type="button"
+                        onClick={() => void toggleAudio()}
+                        className={`flex-1 inline-flex items-center justify-center gap-2 rounded-md px-3 py-2 text-xs font-semibold transition-colors cursor-pointer ${
+                          audioEnabled
+                            ? 'border border-rose-500/40 bg-rose-950/60 text-rose-200 hover:bg-rose-900/60'
+                            : 'bg-emerald-500 text-zinc-950 hover:bg-emerald-400'
+                        }`}
+                      >
+                        {audioEnabled ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
+                        <span>{audioEnabled ? 'Mute System Audio' : 'Listen via Web Audio'}</span>
+                      </button>
+                      <label className="flex items-center gap-2 text-xs font-mono text-zinc-300">
+                        <span>Vol</span>
+                        <input
+                          type="range"
+                          min={0}
+                          max={100}
+                          value={audioVolume}
+                          onChange={(e) => setAudioVolume(Number(e.target.value))}
+                          className="w-20 accent-emerald-500 cursor-pointer"
+                        />
+                      </label>
+                    </div>
                   </div>
                 </div>
+              ) : (
+                waitingForRealHost && (
+                  <div className="absolute inset-0 flex items-center justify-center p-4 bg-[#050507]/90">
+                    <div className="w-full max-w-xl rounded-lg border border-zinc-800 bg-[#0B0C0F] p-4 space-y-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <MonitorIcon className="h-4 w-4 text-emerald-400" />
+                          <h2 className="text-sm font-semibold text-zinc-100">
+                            {mode === 'nat-relay'
+                              ? `Waiting for Real PC on Session "${sessionId}"`
+                              : 'Connect to Direct Node.js Host on Target PC'}
+                          </h2>
+                        </div>
+                        <span className="font-mono text-[11px] text-emerald-400">
+                          {wsState === 'connected' ? 'Bridge Ready' : wsState}
+                        </span>
+                      </div>
+
+                      <p className="text-xs leading-relaxed text-zinc-300">
+                        This web app runs in a headless cloud container with no physical monitor. To share a{' '}
+                        <strong className="text-zinc-100">real full-screen desktop with OS mouse &amp; keyboard control</strong>{' '}
+                        (or <strong className="text-zinc-100">audio-only system sound</strong>), run a Node.js host on your PC:
+                      </p>
+
+                      {mode === 'nat-relay' ? (
+                        <>
+                          <div className="rounded-md border border-zinc-800 bg-[#050507] p-2.5 space-y-1.5">
+                            <div className="flex items-center justify-between text-[11px] text-zinc-400">
+                              <span>1. Download pre-configured agent (auto-connects to this URL)</span>
+                              <button
+                                type="button"
+                                onClick={() => void handleCopyNatCmd()}
+                                className="inline-flex items-center gap-1 text-emerald-400 hover:text-emerald-300 cursor-pointer"
+                              >
+                                {copiedCmd ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
+                                <span>{copiedCmd ? 'Copied' : 'Copy Command'}</span>
+                              </button>
+                            </div>
+                            <pre className="overflow-x-auto font-mono text-xs text-emerald-400">
+                              {natAgentTemplate.installCmd} && {natAgentTemplate.runCmd}
+                            </pre>
+                          </div>
+
+                          <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={handleDownloadNatAgent}
+                                className="inline-flex items-center gap-1.5 rounded-md bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-emerald-400 cursor-pointer"
+                              >
+                                <Download className="h-3.5 w-3.5" />
+                                <span>Download agent-nat.mjs</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={handleDownloadAudioAgent}
+                                className="inline-flex items-center gap-1.5 rounded-md border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-emerald-300 hover:border-emerald-500/60 hover:bg-zinc-800 cursor-pointer"
+                              >
+                                <Volume2 className="h-3.5 w-3.5" />
+                                <span>Download audio-host.mjs</span>
+                              </button>
+                              {onNavigateToAgents && (
+                                <button
+                                  type="button"
+                                  onClick={onNavigateToAgents}
+                                  className="rounded-md border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-800 cursor-pointer"
+                                >
+                                  All Host Scripts
+                                </button>
+                              )}
+                            </div>
+
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setMode('direct-node');
+                                setDirectWsUrl(defaultLoopbackWsUrl);
+                                connectViewer('direct-node', defaultLoopbackWsUrl);
+                              }}
+                              className="text-[11px] text-zinc-500 hover:text-zinc-300 underline cursor-pointer"
+                            >
+                              Test Loopback Engine Only
+                            </button>
+                          </div>
+                        </>
+                      ) : (
+                        <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                          <p className="font-mono text-xs text-zinc-400">
+                            Run <span className="text-emerald-400">node desktop-host.mjs</span> or{' '}
+                            <span className="text-emerald-400">node audio-host.mjs --direct</span> on your PC, enter{' '}
+                            <span className="text-zinc-200">ws://&lt;ip&gt;:8080/ws</span> above, and click Connect.
+                          </p>
+                          {onNavigateToAgents && (
+                            <button
+                              type="button"
+                              onClick={onNavigateToAgents}
+                              className="rounded-md bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-emerald-400 cursor-pointer"
+                            >
+                              Get Host Scripts
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )
               )}
             </div>
           </div>
@@ -1124,6 +1672,395 @@ export function LiveStudioView({
                     ? 'Configure & Download agent-nat.mjs →'
                     : 'Configure & Download desktop-host.mjs →'}
                 </button>
+              )}
+            </div>
+
+            {/* Host System Audio (Web Audio API + Audio-Only Build) */}
+            <div className="rounded-lg border border-zinc-800 bg-[#0B0C0F]/90 p-3 space-y-2.5 backdrop-blur-sm">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  {audioEnabled ? (
+                    <Volume2 className="h-4 w-4 text-emerald-400" />
+                  ) : (
+                    <VolumeX className="h-4 w-4 text-zinc-400" />
+                  )}
+                  <h2 className="text-sm font-semibold text-zinc-100">Host System Audio</h2>
+                </div>
+                <span
+                  className={`font-mono text-[11px] font-semibold ${
+                    audioEnabled && hostAudioStreaming
+                      ? 'text-emerald-400'
+                      : audioEnabled
+                        ? 'text-amber-300'
+                        : 'text-zinc-500'
+                  }`}
+                >
+                  {audioEnabled ? (hostAudioStreaming ? 'PLAYING' : 'LISTENING') : 'MUTED'}
+                </span>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.currentTarget.blur();
+                    void toggleAudio();
+                  }}
+                  disabled={wsState !== 'connected'}
+                  className={`inline-flex items-center gap-1.5 rounded border px-2.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40 ${
+                    audioEnabled
+                      ? 'border-emerald-400 bg-emerald-500 text-zinc-950'
+                      : 'border-zinc-700 bg-[#050507] text-zinc-200 hover:border-emerald-500/60'
+                  }`}
+                >
+                  {audioEnabled ? <Volume2 className="h-3.5 w-3.5" /> : <VolumeX className="h-3.5 w-3.5" />}
+                  <span>{audioEnabled ? 'Audio Stream: ON' : 'Enable Web Audio'}</span>
+                </button>
+
+                <div className="flex-1 space-y-1">
+                  <div className="flex justify-between font-mono text-[10px] text-zinc-400">
+                    <span>Gain {audioVolume}%</span>
+                    <span>{audioKbps > 0 ? `${audioKbps} kbps` : audioCapable ? '0x02 PCM' : 'Standby'}</span>
+                  </div>
+                  <input
+                    type="range"
+                    aria-label="Remote audio volume"
+                    min={0}
+                    max={100}
+                    value={audioVolume}
+                    onChange={(e) => setAudioVolume(Number(e.target.value))}
+                    className="w-full h-1.5 accent-emerald-500 cursor-pointer"
+                  />
+                </div>
+              </div>
+
+              {/* Live RMS Meter */}
+              <div className="space-y-1">
+                <div className="h-1.5 w-full overflow-hidden rounded bg-[#050507] border border-zinc-800">
+                  <div
+                    style={{ width: `${audioEnabled ? audioLevel : 0}%` }}
+                    className="h-full bg-emerald-400 transition-all duration-75"
+                  />
+                </div>
+                <div className="flex items-center justify-between text-[11px] text-zinc-400">
+                  <span className="truncate font-mono">{audioFormatLabel}</span>
+                  <button
+                    type="button"
+                    onClick={handleDownloadAudioAgent}
+                    className="font-mono text-emerald-400 hover:text-emerald-300 underline whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    audio-host.mjs
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {/* Real-Time Network Latency (Ping) Monitor */}
+            <div className="rounded-lg border border-zinc-800 bg-[#0B0C0F]/90 p-3 space-y-2.5 backdrop-blur-sm">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Activity className={`h-4 w-4 ${latencyStats.tier.textClass}`} />
+                  <h2 className="text-sm font-semibold text-zinc-100">Network Latency (Ping)</h2>
+                </div>
+                <div className="flex items-center gap-2">
+                  <span className={`font-mono text-[11px] font-semibold ${latencyStats.tier.textClass}`}>
+                    {latencyStats.tier.label}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.currentTarget.blur();
+                      sendPing();
+                    }}
+                    disabled={wsState !== 'connected'}
+                    className="rounded border border-zinc-700 bg-[#050507] px-2 py-0.5 font-mono text-[11px] text-zinc-300 hover:border-emerald-500/60 hover:text-emerald-300 disabled:opacity-40 cursor-pointer"
+                  >
+                    Ping
+                  </button>
+                </div>
+              </div>
+
+              {/* Rolling 32-sample RTT Bar Chart */}
+              <div className="rounded border border-zinc-800/90 bg-[#050507] p-2 space-y-1">
+                <div className="flex items-center justify-between font-mono text-[10px] text-zinc-500">
+                  <span>1s probe · {latencyHistory.length}/{MAX_PING_HISTORY} samples</span>
+                  <span>0–{latencyStats.scaleCeiling} ms</span>
+                </div>
+                <svg
+                  viewBox="0 0 320 64"
+                  className="h-16 w-full overflow-visible"
+                  role="img"
+                  aria-label="Real-time WebSocket ping latency history"
+                >
+                  {/* 50ms & 120ms reference lines */}
+                  {[50, 120].map((refMs) => {
+                    if (refMs >= latencyStats.scaleCeiling) return null;
+                    const y = 64 - (refMs / latencyStats.scaleCeiling) * 60;
+                    return (
+                      <line
+                        key={refMs}
+                        x1={0}
+                        y1={y}
+                        x2={320}
+                        y2={y}
+                        stroke={refMs === 50 ? 'rgba(16,185,129,0.22)' : 'rgba(245,158,11,0.24)'}
+                        strokeDasharray="3 3"
+                        strokeWidth={1}
+                      />
+                    );
+                  })}
+
+                  {Array.from({ length: MAX_PING_HISTORY }).map((_, idx) => {
+                    const offset = MAX_PING_HISTORY - latencyHistory.length;
+                    const sample = idx >= offset ? latencyHistory[idx - offset] : null;
+                    const x = idx * 10 + 1;
+                    if (!sample) {
+                      return (
+                        <rect
+                          key={idx}
+                          x={x}
+                          y={60}
+                          width={7}
+                          height={4}
+                          rx={1}
+                          fill="rgba(63,63,70,0.45)"
+                        />
+                      );
+                    }
+                    if (sample.rtt === null) {
+                      return (
+                        <rect
+                          key={sample.id}
+                          x={x}
+                          y={8}
+                          width={7}
+                          height={56}
+                          rx={1}
+                          fill="rgba(244,63,94,0.65)"
+                        />
+                      );
+                    }
+                    const clamped = Math.min(sample.rtt, latencyStats.scaleCeiling);
+                    const barHeight = Math.max(4, (clamped / latencyStats.scaleCeiling) * 60);
+                    const y = 64 - barHeight;
+                    const fill =
+                      sample.rtt <= 45
+                        ? '#10b981'
+                        : sample.rtt <= 95
+                          ? '#34d399'
+                          : sample.rtt <= 180
+                            ? '#f59e0b'
+                            : '#f43f5e';
+                    return (
+                      <rect
+                        key={sample.id}
+                        x={x}
+                        y={y}
+                        width={7}
+                        height={barHeight}
+                        rx={1}
+                        fill={fill}
+                      >
+                        <title>{`${sample.rtt} ms`}</title>
+                      </rect>
+                    );
+                  })}
+                </svg>
+              </div>
+
+              <div className="grid grid-cols-4 gap-1.5 font-mono tabular-nums">
+                <div className="rounded border border-zinc-800 bg-[#050507] px-2 py-1.5">
+                  <div className="text-[10px] text-zinc-500">CURRENT</div>
+                  <div className={`text-xs font-semibold ${latencyStats.tier.textClass}`}>
+                    {rttMs !== null ? `${rttMs} ms` : '—'}
+                  </div>
+                </div>
+                <div className="rounded border border-zinc-800 bg-[#050507] px-2 py-1.5">
+                  <div className="text-[10px] text-zinc-500">AVG</div>
+                  <div className="text-xs font-semibold text-zinc-200">
+                    {latencyStats.avg !== null ? `${latencyStats.avg} ms` : '—'}
+                  </div>
+                </div>
+                <div className="rounded border border-zinc-800 bg-[#050507] px-2 py-1.5">
+                  <div className="text-[10px] text-zinc-500">JITTER</div>
+                  <div className="text-xs font-semibold text-zinc-200">
+                    {latencyStats.jitter !== null ? `${latencyStats.jitter} ms` : '—'}
+                  </div>
+                </div>
+                <div className="rounded border border-zinc-800 bg-[#050507] px-2 py-1.5">
+                  <div className="text-[10px] text-zinc-500">MIN / MAX</div>
+                  <div className="text-xs font-semibold text-zinc-200">
+                    {latencyStats.min !== null && latencyStats.max !== null
+                      ? `${latencyStats.min}/${latencyStats.max}`
+                      : '—'}
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between gap-2 text-[11px] text-zinc-400">
+                <span className="truncate">{latencyStats.tier.summary}</span>
+                <span className="font-mono tabular-nums shrink-0 text-zinc-500">
+                  Loss {latencyStats.lossPct}%
+                </span>
+              </div>
+            </div>
+
+            {/* Host Diagnostics (CPU & Memory — Inactive by Default) */}
+            <div className="rounded-lg border border-zinc-800 bg-[#0B0C0F]/90 p-3 space-y-2.5 backdrop-blur-sm">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Cpu className={`h-4 w-4 ${diagnosticsEnabled ? 'text-emerald-400' : 'text-zinc-500'}`} />
+                  <h2 className="text-sm font-semibold text-zinc-100">Host Diagnostics</h2>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <span
+                    className={`font-mono text-[11px] font-semibold ${
+                      diagnosticsEnabled && hostConnected ? 'text-emerald-400' : 'text-zinc-500'
+                    }`}
+                  >
+                    {diagnosticsEnabled ? (hostConnected ? 'POLL 1.5s' : 'WAIT HOST') : 'OFF'}
+                  </span>
+                  {diagnosticsEnabled && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.currentTarget.blur();
+                        requestHostStats();
+                      }}
+                      disabled={wsState !== 'connected' || !hostConnected}
+                      className="rounded border border-zinc-700 bg-[#050507] px-1.5 py-0.5 font-mono text-[11px] text-zinc-300 hover:border-emerald-500/60 hover:text-emerald-300 disabled:opacity-40 cursor-pointer"
+                    >
+                      Pull
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.currentTarget.blur();
+                      setDiagnosticsEnabled((prev) => !prev);
+                    }}
+                    className={`rounded border px-2 py-0.5 font-mono text-[11px] font-semibold transition-colors cursor-pointer ${
+                      diagnosticsEnabled
+                        ? 'border-emerald-400 bg-emerald-500 text-zinc-950'
+                        : 'border-zinc-700 bg-[#050507] text-zinc-300 hover:border-emerald-500/60 hover:text-emerald-300'
+                    }`}
+                  >
+                    {diagnosticsEnabled ? 'Disable' : 'Enable'}
+                  </button>
+                </div>
+              </div>
+
+              {!diagnosticsEnabled ? (
+                <p className="text-[11px] leading-relaxed text-zinc-500">
+                  Options inactive by default — zero host telemetry packets are requested until you click{' '}
+                  <span className="font-mono text-zinc-300">Enable</span>.
+                </p>
+              ) : !hostConnected ? (
+                <p className="font-mono text-[11px] text-zinc-500 py-1">
+                  Waiting for connected host agent to answer <span className="text-zinc-300">host:stats-request</span>…
+                </p>
+              ) : !hostStats ? (
+                <p className="font-mono text-[11px] text-zinc-400 py-1">
+                  Requesting host CPU &amp; memory telemetry…
+                </p>
+              ) : (
+                <div className="space-y-2.5">
+                  {/* CPU Meter + 20-sample Sparkline */}
+                  <div className="rounded border border-zinc-800/90 bg-[#050507] p-2 space-y-1.5">
+                    <div className="flex items-center justify-between font-mono text-[11px] tabular-nums">
+                      <span className="text-zinc-400">CPU ({hostStats.cpuCores} cores)</span>
+                      <span
+                        className={`font-semibold ${
+                          hostStats.cpuPercent >= 85
+                            ? 'text-rose-400'
+                            : hostStats.cpuPercent >= 60
+                              ? 'text-amber-400'
+                              : 'text-emerald-400'
+                        }`}
+                      >
+                        {hostStats.cpuPercent.toFixed(1)}% · load {hostStats.loadAvg1m.toFixed(2)}
+                      </span>
+                    </div>
+                    <div className="h-1.5 w-full overflow-hidden rounded bg-zinc-900">
+                      <div
+                        style={{ width: `${Math.min(100, hostStats.cpuPercent)}%` }}
+                        className={`h-full transition-all duration-200 ${
+                          hostStats.cpuPercent >= 85
+                            ? 'bg-rose-500'
+                            : hostStats.cpuPercent >= 60
+                              ? 'bg-amber-400'
+                              : 'bg-emerald-400'
+                        }`}
+                      />
+                    </div>
+                    <div className="flex h-7 items-end gap-1 pt-1" aria-label="Host CPU usage history">
+                      {Array.from({ length: 20 }).map((_, idx) => {
+                        const offset = 20 - cpuHistory.length;
+                        const val = idx >= offset ? cpuHistory[idx - offset] : null;
+                        if (val === null) {
+                          return <div key={idx} className="h-1 flex-1 rounded-xs bg-zinc-800/60" />;
+                        }
+                        const hPct = Math.max(10, Math.min(100, Math.round(val)));
+                        const barColor =
+                          val >= 85 ? 'bg-rose-500' : val >= 60 ? 'bg-amber-400' : 'bg-emerald-400';
+                        return (
+                          <div
+                            key={idx}
+                            title={`${val.toFixed(1)}%`}
+                            style={{ height: `${hPct}%` }}
+                            className={`flex-1 rounded-xs ${barColor}`}
+                          />
+                        );
+                      })}
+                    </div>
+                    <div className="truncate font-mono text-[10px] text-zinc-500">{hostStats.cpuModel}</div>
+                  </div>
+
+                  {/* Memory Meter */}
+                  <div className="rounded border border-zinc-800/90 bg-[#050507] p-2 space-y-1.5">
+                    <div className="flex items-center justify-between font-mono text-[11px] tabular-nums">
+                      <span className="text-zinc-400">SYSTEM RAM</span>
+                      <span className="font-semibold text-zinc-200">
+                        {(hostStats.memUsedMb / 1024).toFixed(1)} / {(hostStats.memTotalMb / 1024).toFixed(1)} GB (
+                        {hostStats.memPercent.toFixed(1)}%)
+                      </span>
+                    </div>
+                    <div className="h-1.5 w-full overflow-hidden rounded bg-zinc-900">
+                      <div
+                        style={{ width: `${Math.min(100, hostStats.memPercent)}%` }}
+                        className={`h-full transition-all duration-200 ${
+                          hostStats.memPercent >= 88
+                            ? 'bg-rose-500'
+                            : hostStats.memPercent >= 70
+                              ? 'bg-amber-400'
+                              : 'bg-emerald-400'
+                        }`}
+                      />
+                    </div>
+                  </div>
+
+                  {/* Node RSS & Uptime Grid */}
+                  <div className="grid grid-cols-3 gap-1.5 font-mono tabular-nums">
+                    <div className="rounded border border-zinc-800 bg-[#050507] px-2 py-1.5">
+                      <div className="text-[10px] text-zinc-500">NODE RSS</div>
+                      <div className="text-xs font-semibold text-zinc-200">{hostStats.processRssMb} MB</div>
+                    </div>
+                    <div className="rounded border border-zinc-800 bg-[#050507] px-2 py-1.5">
+                      <div className="text-[10px] text-zinc-500">OS UPTIME</div>
+                      <div className="text-xs font-semibold text-zinc-200">
+                        {hostStats.uptimeSec >= 3600
+                          ? `${Math.floor(hostStats.uptimeSec / 3600)}h ${Math.floor((hostStats.uptimeSec % 3600) / 60)}m`
+                          : `${Math.floor(hostStats.uptimeSec / 60)}m ${hostStats.uptimeSec % 60}s`}
+                      </div>
+                    </div>
+                    <div className="rounded border border-zinc-800 bg-[#050507] px-2 py-1.5">
+                      <div className="text-[10px] text-zinc-500">HOST</div>
+                      <div className="truncate text-xs font-semibold text-zinc-200" title={hostStats.hostname}>
+                        {hostStats.hostname}
+                      </div>
+                    </div>
+                  </div>
+                </div>
               )}
             </div>
 
