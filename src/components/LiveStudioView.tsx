@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bell,
   Check,
+  Circle,
   Copy,
   Disc,
   Download,
@@ -92,6 +93,8 @@ export function LiveStudioView({
   const [lastKeyEvent, setLastKeyEvent] = useState<string | null>(null);
   const [winApiFeedback, setWinApiFeedback] = useState<{ ok: boolean; text: string } | null>(null);
   const [copiedCmd, setCopiedCmd] = useState(false);
+  const [isRecording, setIsRecording] = useState(false);
+  const [recordingSec, setRecordingSec] = useState(0);
   const [rttMs, setRttMs] = useState<number | null>(null);
   const [fpsActual, setFpsActual] = useState(0);
   const [kbpsActual, setKbpsActual] = useState(0);
@@ -105,6 +108,10 @@ export function LiveStudioView({
   const lastMouseMoveSentRef = useRef(0);
   const frameCounterRef = useRef({ frames: 0, bytes: 0, windowStart: performance.now() });
   const pingIntervalRef = useRef<number | null>(null);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const recordStreamRef = useRef<MediaStream | null>(null);
+  const recordedChunksRef = useRef<Blob[]>([]);
+  const recordTimerRef = useRef<number | null>(null);
 
   const clientTabUrl = useMemo(() => {
     if (typeof window === 'undefined') return '?view=studio&client=1';
@@ -200,7 +207,112 @@ export function LiveStudioView({
     }
   }, []);
 
+  const stopRecording = useCallback(() => {
+    if (recordTimerRef.current !== null) {
+      window.clearInterval(recordTimerRef.current);
+      recordTimerRef.current = null;
+    }
+    const recorder = mediaRecorderRef.current;
+    if (recorder && recorder.state !== 'inactive') {
+      recorder.stop();
+    } else if (recordStreamRef.current) {
+      recordStreamRef.current.getTracks().forEach((track) => track.stop());
+      recordStreamRef.current = null;
+    }
+    setIsRecording(false);
+  }, []);
+
+  const startRecording = useCallback(() => {
+    const canvas = viewerCanvasRef.current;
+    if (!canvas) {
+      setErrorMsg('Video canvas is not ready for recording.');
+      return;
+    }
+    if (typeof canvas.captureStream !== 'function' || typeof MediaRecorder === 'undefined') {
+      setErrorMsg('MediaRecorder or canvas captureStream is not supported in this browser.');
+      return;
+    }
+
+    setErrorMsg(null);
+    const preferredMimes = ['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm'];
+    const mimeType = preferredMimes.find((m) => MediaRecorder.isTypeSupported(m)) || '';
+
+    try {
+      const stream = canvas.captureStream(30);
+      const recorder = mimeType
+        ? new MediaRecorder(stream, { mimeType, videoBitsPerSecond: 4_000_000 })
+        : new MediaRecorder(stream);
+
+      recordedChunksRef.current = [];
+      recordStreamRef.current = stream;
+      mediaRecorderRef.current = recorder;
+
+      recorder.ondataavailable = (event: BlobEvent) => {
+        if (event.data && event.data.size > 0) {
+          recordedChunksRef.current.push(event.data);
+        }
+      };
+
+      recorder.onerror = () => {
+        setErrorMsg('Stream recording encountered a MediaRecorder error.');
+        stopRecording();
+      };
+
+      recorder.onstop = () => {
+        stream.getTracks().forEach((track) => track.stop());
+        if (recordStreamRef.current === stream) {
+          recordStreamRef.current = null;
+        }
+        if (mediaRecorderRef.current === recorder) {
+          mediaRecorderRef.current = null;
+        }
+
+        const chunks = recordedChunksRef.current;
+        recordedChunksRef.current = [];
+        if (chunks.length > 0) {
+          const blob = new Blob(chunks, { type: mimeType || 'video/webm' });
+          if (blob.size > 0) {
+            const url = URL.createObjectURL(blob);
+            const safeSession = (sessionId.trim() || 'remote').replace(/[^a-zA-Z0-9_-]+/g, '-');
+            const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = `sub-${safeSession}-${stamp}.webm`;
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+          }
+        }
+      };
+
+      recorder.start(500);
+      setRecordingSec(0);
+      setIsRecording(true);
+      recordTimerRef.current = window.setInterval(() => {
+        setRecordingSec((s) => s + 1);
+      }, 1000);
+    } catch (err) {
+      setErrorMsg(`Failed to start WebM recording: ${(err as Error).message}`);
+    }
+  }, [sessionId, stopRecording]);
+
+  const toggleRecording = useCallback(() => {
+    if (isRecording) {
+      stopRecording();
+    } else {
+      startRecording();
+    }
+  }, [isRecording, startRecording, stopRecording]);
+
+  const formatDuration = (sec: number) => {
+    const mins = Math.floor(sec / 60);
+    const rem = sec % 60;
+    return `${String(mins).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
+  };
+
   const disconnectWs = useCallback(() => {
+    stopRecording();
     if (pingIntervalRef.current !== null) {
       window.clearInterval(pingIntervalRef.current);
       pingIntervalRef.current = null;
@@ -216,7 +328,7 @@ export function LiveStudioView({
     setRttMs(null);
     setFpsActual(0);
     setKbpsActual(0);
-  }, []);
+  }, [stopRecording]);
 
   useEffect(() => {
     return () => {
@@ -793,7 +905,41 @@ export function LiveStudioView({
 
                 <button
                   type="button"
-                  onClick={() => void toggleFullscreen()}
+                  onClick={(e) => {
+                    e.currentTarget.blur();
+                    toggleRecording();
+                  }}
+                  disabled={!isRecording && (wsState !== 'connected' || frameResolution.w === 0)}
+                  title={
+                    isRecording
+                      ? 'Stop recording and download WebM file'
+                      : 'Capture incoming remote desktop video stream as WebM'
+                  }
+                  className={`inline-flex items-center gap-1.5 rounded border px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                    isRecording
+                      ? 'border-rose-500 bg-rose-600/20 text-rose-200 hover:bg-rose-600/30'
+                      : 'border-zinc-700 bg-[#050507] text-zinc-300 hover:border-zinc-500 hover:text-zinc-100'
+                  }`}
+                >
+                  {isRecording ? (
+                    <>
+                      <Square className="h-3 w-3 fill-rose-400 text-rose-400 animate-pulse" />
+                      <span className="font-mono tabular-nums">Stop · {formatDuration(recordingSec)}</span>
+                    </>
+                  ) : (
+                    <>
+                      <Circle className="h-3 w-3 fill-rose-500 text-rose-500" />
+                      <span>Rec WebM</span>
+                    </>
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.currentTarget.blur();
+                    void toggleFullscreen();
+                  }}
                   className="inline-flex items-center gap-1 rounded border border-zinc-600 bg-zinc-900 px-2.5 py-1 text-xs font-medium text-zinc-100 hover:border-emerald-400 hover:text-emerald-400 whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   {isFullscreen ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
