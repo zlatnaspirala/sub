@@ -60,16 +60,16 @@ export function HostAgentsView({ defaultSessionId }: HostAgentsViewProps) {
   }
 
   return (
-    <div className="space-y-8">
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+    <div className="space-y-4">
+      <div className="flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
         <div>
-          <h1 className="text-2xl font-semibold tracking-tight text-slate-50">
+          <h1 className="text-xl font-semibold tracking-tight text-zinc-50">
             Direct Node.js &rarr; Remote Browser Host Code
           </h1>
-          <p className="mt-1 text-sm text-slate-400">
-            Single-process Node.js desktop servers — no Host browser tab, no C#, and no FFmpeg. Run{' '}
-            <code className="text-sky-300">{template.runCmd}</code> on the target PC and open{' '}
-            <code className="text-sky-300">http://&lt;host-ip&gt;:{port}</code> from any Remote Browser.
+          <p className="mt-0.5 text-xs text-zinc-400">
+            Single-process Node.js desktop servers and strict-NAT bridges. Run{' '}
+            <code className="text-emerald-400">{template.runCmd}</code> on the target PC and open{' '}
+            <code className="text-emerald-400">http://&lt;host-ip&gt;:{port}</code> from any Remote Browser.
           </p>
         </div>
 
@@ -77,7 +77,7 @@ export function HostAgentsView({ defaultSessionId }: HostAgentsViewProps) {
           <button
             type="button"
             onClick={() => handleCopy('code', generatedCode)}
-            className="inline-flex items-center gap-2 rounded-lg border border-slate-700 bg-slate-900 px-3.5 py-2 text-xs font-medium text-slate-200 transition-colors hover:border-slate-600 hover:bg-slate-800 whitespace-nowrap shrink-0 cursor-pointer"
+            className="inline-flex items-center gap-1.5 rounded-md border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-200 transition-colors hover:border-zinc-500 hover:bg-zinc-800 whitespace-nowrap shrink-0 cursor-pointer"
           >
             {copiedKey === 'code' ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Copy className="h-3.5 w-3.5" />}
             <span>{copiedKey === 'code' ? 'Copied' : 'Copy Code'}</span>
@@ -85,7 +85,7 @@ export function HostAgentsView({ defaultSessionId }: HostAgentsViewProps) {
           <button
             type="button"
             onClick={handleDownload}
-            className="inline-flex items-center gap-2 rounded-lg bg-sky-600 px-3.5 py-2 text-xs font-medium text-white transition-colors hover:bg-sky-500 whitespace-nowrap shrink-0 cursor-pointer"
+            className="inline-flex items-center gap-1.5 rounded-md bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-zinc-950 transition-colors hover:bg-emerald-400 whitespace-nowrap shrink-0 cursor-pointer"
           >
             <Download className="h-3.5 w-3.5" />
             <span>Download {template.filename}</span>
@@ -94,7 +94,7 @@ export function HostAgentsView({ defaultSessionId }: HostAgentsViewProps) {
       </div>
 
       {/* Stack Selector Tabs */}
-      <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-3">
+      <div className="grid gap-2.5 md:grid-cols-2 lg:grid-cols-3">
         {AGENT_TEMPLATES.map((item) => {
           const active = item.id === selectedStack;
           return (
@@ -102,26 +102,26 @@ export function HostAgentsView({ defaultSessionId }: HostAgentsViewProps) {
               key={item.id}
               type="button"
               onClick={() => setSelectedStack(item.id)}
-              className={`rounded-xl border p-4 text-left transition-colors cursor-pointer ${
+              className={`rounded-lg border p-3 text-left transition-colors cursor-pointer backdrop-blur-sm ${
                 active
-                  ? 'border-sky-500/70 bg-slate-900 text-slate-50'
-                  : 'border-slate-800 bg-slate-900/40 text-slate-300 hover:border-slate-700 hover:bg-slate-900/70'
+                  ? 'border-emerald-500/80 bg-[#0F1214]/95 text-zinc-50'
+                  : 'border-zinc-800 bg-[#0B0C0F]/85 text-zinc-300 hover:border-zinc-700 hover:bg-zinc-900/80'
               }`}
             >
-              <div className="text-sm font-semibold text-slate-100">{item.title}</div>
-              <div className="mt-1 text-xs text-slate-400">{item.platforms}</div>
-              <p className="mt-2 text-xs leading-relaxed text-slate-400">{item.subtitle}</p>
+              <div className="text-sm font-semibold text-zinc-100">{item.title}</div>
+              <div className="mt-0.5 font-mono text-[11px] text-zinc-500">{item.platforms}</div>
+              <p className="mt-1.5 text-xs leading-relaxed text-zinc-400">{item.subtitle}</p>
             </button>
           );
         })}
       </div>
 
       {/* Parameters Bar */}
-      <div className="grid gap-4 rounded-xl border border-slate-800 bg-slate-900/50 p-5 sm:grid-cols-2 lg:grid-cols-4">
+      <div className="grid gap-3 rounded-lg border border-zinc-800 bg-[#0B0C0F]/90 p-3.5 backdrop-blur-sm sm:grid-cols-2 lg:grid-cols-4">
         {isNatRelay ? (
           <>
             <div className="space-y-1.5 lg:col-span-2">
-              <label htmlFor="agent-ws-url" className="block text-xs font-medium text-slate-400">
+              <label htmlFor="agent-ws-url" className="block text-xs font-medium text-zinc-400">
                 Relay WebSocket Endpoint
               </label>
               <input
@@ -129,11 +129,11 @@ export function HostAgentsView({ defaultSessionId }: HostAgentsViewProps) {
                 type="text"
                 value={wsUrl}
                 onChange={(e) => setWsUrl(e.target.value)}
-                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs text-slate-100 focus:border-sky-500 focus:outline-none"
+                className="w-full rounded-lg border border-zinc-700 bg-[#050507] px-3 py-2 font-mono text-xs text-zinc-100 focus:border-emerald-500 focus:outline-none"
               />
             </div>
             <div className="space-y-1.5">
-              <label htmlFor="agent-session-id" className="block text-xs font-medium text-slate-400">
+              <label htmlFor="agent-session-id" className="block text-xs font-medium text-zinc-400">
                 Session ID
               </label>
               <input
@@ -141,24 +141,24 @@ export function HostAgentsView({ defaultSessionId }: HostAgentsViewProps) {
                 type="text"
                 value={sessionId}
                 onChange={(e) => setSessionId(e.target.value)}
-                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs text-slate-100 focus:border-sky-500 focus:outline-none"
+                className="w-full rounded-lg border border-zinc-700 bg-[#050507] px-3 py-2 font-mono text-xs text-zinc-100 focus:border-emerald-500 focus:outline-none"
               />
             </div>
           </>
         ) : (
           <>
             <div className="space-y-1.5 lg:col-span-2">
-              <label className="block text-xs font-medium text-slate-400">
+              <label className="block text-xs font-medium text-zinc-400">
                 {selectedStack === 'signaling-bridge' ? 'Signaling & Bridge Topology' : 'Direct Host Architecture'}
               </label>
-              <div className="rounded-lg border border-slate-800 bg-slate-950 px-3 py-2 font-mono text-xs text-emerald-300">
+              <div className="rounded-lg border border-zinc-800 bg-[#050507] px-3 py-2 font-mono text-xs text-emerald-400">
                 {selectedStack === 'signaling-bridge'
                   ? `Host (Outbound WSS) -> Bridge (:${port}) <- Remote Browser`
                   : `Node.js HTTP + WS Server (:${port}) -> Remote Browser`}
               </div>
             </div>
             <div className="space-y-1.5">
-              <label htmlFor="host-port" className="block text-xs font-medium text-slate-400">
+              <label htmlFor="host-port" className="block text-xs font-medium text-zinc-400">
                 {selectedStack === 'signaling-bridge' ? 'Bridge Listen Port' : 'Host Listen Port'}
               </label>
               <input
@@ -168,7 +168,7 @@ export function HostAgentsView({ defaultSessionId }: HostAgentsViewProps) {
                 max={65535}
                 value={port}
                 onChange={(e) => setPort(Math.max(1024, Math.min(65535, Number(e.target.value) || 8080)))}
-                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs text-slate-100 tabular-nums focus:border-sky-500 focus:outline-none"
+                className="w-full rounded-lg border border-zinc-700 bg-[#050507] px-3 py-2 font-mono text-xs text-zinc-100 tabular-nums focus:border-emerald-500 focus:outline-none"
               />
             </div>
           </>
@@ -176,7 +176,7 @@ export function HostAgentsView({ defaultSessionId }: HostAgentsViewProps) {
 
         <div className="grid grid-cols-2 gap-3">
           <div className="space-y-1.5">
-            <label htmlFor="agent-pin" className="block text-xs font-medium text-slate-400">
+            <label htmlFor="agent-pin" className="block text-xs font-medium text-zinc-400">
               PIN (Optional)
             </label>
             <input
@@ -185,11 +185,11 @@ export function HostAgentsView({ defaultSessionId }: HostAgentsViewProps) {
               value={pin}
               placeholder="None"
               onChange={(e) => setPin(e.target.value)}
-              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs text-slate-100 focus:border-sky-500 focus:outline-none"
+              className="w-full rounded-lg border border-zinc-700 bg-[#050507] px-3 py-2 font-mono text-xs text-zinc-100 focus:border-emerald-500 focus:outline-none"
             />
           </div>
           <div className="space-y-1.5">
-            <label htmlFor="agent-fps" className="block text-xs font-medium text-slate-400">
+            <label htmlFor="agent-fps" className="block text-xs font-medium text-zinc-400">
               Target FPS
             </label>
             <input
@@ -199,39 +199,39 @@ export function HostAgentsView({ defaultSessionId }: HostAgentsViewProps) {
               max={60}
               value={fps}
               onChange={(e) => setFps(Math.max(5, Math.min(60, Number(e.target.value) || 20)))}
-              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs text-slate-100 tabular-nums focus:border-sky-500 focus:outline-none"
+              className="w-full rounded-lg border border-zinc-700 bg-[#050507] px-3 py-2 font-mono text-xs text-zinc-100 tabular-nums focus:border-emerald-500 focus:outline-none"
             />
           </div>
         </div>
       </div>
 
       {/* Install Command + Notes */}
-      <div className="grid gap-6 lg:grid-cols-3">
-        <div className="space-y-4 lg:col-span-1">
-          <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-4 space-y-3">
+      <div className="grid gap-3 lg:grid-cols-3">
+        <div className="space-y-3 lg:col-span-1">
+          <div className="rounded-lg border border-zinc-800 bg-[#0B0C0F]/90 p-3 space-y-2 backdrop-blur-sm">
             <div className="flex items-center justify-between">
-              <span className="inline-flex items-center gap-2 text-xs font-medium text-slate-300">
-                <Terminal className="h-3.5 w-3.5 text-sky-400" />
+              <span className="inline-flex items-center gap-2 text-xs font-medium text-zinc-300">
+                <Terminal className="h-3.5 w-3.5 text-emerald-400" />
                 <span>Install &amp; Run on Host PC</span>
               </span>
               <button
                 type="button"
                 onClick={() => handleCopy('install', `${template.installCmd} && ${template.runCmd}`)}
-                className="text-xs text-sky-400 hover:text-sky-300 cursor-pointer"
+                className="text-xs text-emerald-400 hover:text-emerald-300 cursor-pointer"
               >
                 {copiedKey === 'install' ? 'Copied' : 'Copy'}
               </button>
             </div>
-            <pre className="overflow-x-auto rounded-lg bg-slate-950 p-3 font-mono text-xs text-emerald-300">
+            <pre className="overflow-x-auto rounded-md border border-zinc-800 bg-[#050507] p-2.5 font-mono text-xs text-emerald-400">
               {template.installCmd}
               {'\n'}
               {template.runCmd}
             </pre>
           </div>
 
-          <div className="rounded-xl border border-slate-800 bg-slate-900/40 p-4 space-y-2.5">
-            <h2 className="text-sm font-semibold text-slate-100">How It Works</h2>
-            <ul className="space-y-2 text-xs leading-relaxed text-slate-400 list-disc pl-4">
+          <div className="rounded-lg border border-zinc-800 bg-[#0B0C0F]/90 p-3 space-y-2 backdrop-blur-sm">
+            <h2 className="text-sm font-semibold text-zinc-100">How It Works</h2>
+            <ul className="space-y-1.5 text-xs leading-relaxed text-zinc-400 list-disc pl-4">
               {template.notes.map((note) => (
                 <li key={note}>{note}</li>
               ))}
@@ -240,12 +240,12 @@ export function HostAgentsView({ defaultSessionId }: HostAgentsViewProps) {
         </div>
 
         {/* Code Preview */}
-        <div className="overflow-hidden rounded-xl border border-slate-800 bg-slate-950 lg:col-span-2">
-          <div className="flex items-center justify-between border-b border-slate-800 bg-slate-900/80 px-4 py-2.5">
-            <span className="font-mono text-xs text-slate-300">{template.filename}</span>
-            <span className="text-xs text-slate-500">ESM · Node.js 20+</span>
+        <div className="overflow-hidden rounded-lg border border-zinc-800 bg-[#07080A]/95 lg:col-span-2 backdrop-blur-sm">
+          <div className="flex items-center justify-between border-b border-zinc-800 bg-zinc-900/70 px-3 py-2">
+            <span className="font-mono text-xs text-zinc-300">{template.filename}</span>
+            <span className="font-mono text-xs text-zinc-500">ESM · Node.js 20+</span>
           </div>
-          <pre className="max-h-[540px] overflow-auto p-4 font-mono text-xs leading-relaxed text-slate-200">
+          <pre className="max-h-[540px] overflow-auto p-3 font-mono text-xs leading-relaxed text-zinc-200">
             <code>{generatedCode}</code>
           </pre>
         </div>

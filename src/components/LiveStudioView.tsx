@@ -1,49 +1,72 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Bell,
+  Check,
+  Copy,
+  Disc,
+  Download,
+  ExternalLink,
   Keyboard,
+  Lock,
+  Maximize2,
+  Minimize2,
+  Monitor as MonitorIcon,
   MousePointer,
   Play,
+  Power,
   RefreshCw,
+  RotateCw,
   Server,
   Square,
+  VolumeX,
 } from 'lucide-react';
+import { AGENT_TEMPLATES } from '../data/architectures.ts';
 import {
   decodeFramePacket,
+  type HostCommandResultMessage,
   type KeyInputMessage,
+  type MonitorInfo,
   type PeerRole,
   type PointerInputMessage,
   type ServerToClientMessage,
   type SessionSummary,
+  type WinApiCommandId,
 } from '../types/protocol.ts';
+
+export type ConnectionMode = 'nat-relay' | 'direct-node';
 
 interface LiveStudioViewProps {
   initialRole?: PeerRole;
   initialSessionId: string;
+  initialMode?: ConnectionMode;
+  initialWsUrl?: string;
+  isStandaloneClient?: boolean;
   onSessionIdChange: (id: string) => void;
   onNavigateToAgents?: () => void;
 }
 
-type ConnectionMode = 'direct-node' | 'nat-relay';
-
 export function LiveStudioView({
   initialSessionId,
+  initialMode = 'nat-relay',
+  initialWsUrl,
+  isStandaloneClient = false,
   onSessionIdChange,
   onNavigateToAgents,
 }: LiveStudioViewProps) {
-  const defaultDirectWsUrl = useMemo(() => {
-    if (typeof window === 'undefined') return 'ws://localhost:3000/ws/direct-node';
-    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    return `${proto}//${window.location.host}/ws/direct-node`;
-  }, []);
-
   const defaultRelayWsUrl = useMemo(() => {
     if (typeof window === 'undefined') return 'ws://localhost:3000/ws';
     const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     return `${proto}//${window.location.host}/ws`;
   }, []);
 
-  const [mode, setMode] = useState<ConnectionMode>('direct-node');
-  const [directWsUrl, setDirectWsUrl] = useState(defaultDirectWsUrl);
+  const defaultLoopbackWsUrl = useMemo(() => {
+    if (typeof window === 'undefined') return 'ws://localhost:3000/ws/direct-node';
+    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    return `${proto}//${window.location.host}/ws/direct-node`;
+  }, []);
+
+  const [mode, setMode] = useState<ConnectionMode>(initialMode);
+  const [directWsUrl, setDirectWsUrl] = useState(initialWsUrl?.trim() || 'ws://192.168.1.50:8080/ws');
   const [sessionId, setSessionId] = useState(initialSessionId);
   const [pin, setPin] = useState('');
   const [wsState, setWsState] = useState<'disconnected' | 'connecting' | 'connected'>('disconnected');
@@ -53,12 +76,22 @@ export function LiveStudioView({
   const [activeSessions, setActiveSessions] = useState<SessionSummary[]>([]);
   const [loadingSessions, setLoadingSessions] = useState(false);
 
-  // Peer telemetry
+  // Peer & remote screen telemetry
   const [peerId, setPeerId] = useState<string | null>(null);
   const [hostConnected, setHostConnected] = useState(false);
-  const [hostLabel, setHostLabel] = useState('Node.js Host');
+  const [hostLabel, setHostLabel] = useState('Remote PC');
   const [remoteControlCapable, setRemoteControlCapable] = useState(true);
-  const [captureKeyboard, setCaptureKeyboard] = useState(false);
+  const [monitors, setMonitors] = useState<MonitorInfo[]>([]);
+  const [activeMonitorIndex, setActiveMonitorIndex] = useState(0);
+
+  // Local viewer controls
+  const [remoteMouseEnabled, setRemoteMouseEnabled] = useState(true);
+  const [captureKeyboard, setCaptureKeyboard] = useState(true);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [cursorCoords, setCursorCoords] = useState<{ x: number; y: number } | null>(null);
+  const [lastKeyEvent, setLastKeyEvent] = useState<string | null>(null);
+  const [winApiFeedback, setWinApiFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+  const [copiedCmd, setCopiedCmd] = useState(false);
   const [rttMs, setRttMs] = useState<number | null>(null);
   const [fpsActual, setFpsActual] = useState(0);
   const [kbpsActual, setKbpsActual] = useState(0);
@@ -67,10 +100,60 @@ export function LiveStudioView({
 
   const wsRef = useRef<WebSocket | null>(null);
   const viewerCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const viewportShellRef = useRef<HTMLDivElement | null>(null);
   const decodingBusyRef = useRef(false);
   const lastMouseMoveSentRef = useRef(0);
   const frameCounterRef = useRef({ frames: 0, bytes: 0, windowStart: performance.now() });
   const pingIntervalRef = useRef<number | null>(null);
+
+  const clientTabUrl = useMemo(() => {
+    if (typeof window === 'undefined') return '?view=studio&client=1';
+    const url = new URL(window.location.href);
+    url.searchParams.set('view', 'studio');
+    url.searchParams.set('client', '1');
+    url.searchParams.set('mode', mode);
+    url.searchParams.set('session', sessionId.trim() || 'desk-main');
+    if (mode === 'direct-node' && directWsUrl.trim()) {
+      url.searchParams.set('ws', directWsUrl.trim());
+    } else {
+      url.searchParams.delete('ws');
+    }
+    return url.toString();
+  }, [directWsUrl, mode, sessionId]);
+
+  const natAgentTemplate = useMemo(
+    () => AGENT_TEMPLATES.find((t) => t.id === 'nat-relay-agent') ?? AGENT_TEMPLATES[0],
+    [],
+  );
+
+  const handleDownloadNatAgent = useCallback(() => {
+    const code = natAgentTemplate.generateCode({
+      port: 8080,
+      wsUrl: defaultRelayWsUrl,
+      sessionId: sessionId.trim() || 'desk-main',
+      pin: pin.trim(),
+      fps: 24,
+    });
+    const blob = new Blob([code], { type: 'text/javascript;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = natAgentTemplate.filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  }, [defaultRelayWsUrl, natAgentTemplate, pin, sessionId]);
+
+  const handleCopyNatCmd = useCallback(async () => {
+    try {
+      await navigator.clipboard.writeText(`${natAgentTemplate.installCmd} && ${natAgentTemplate.runCmd}`);
+      setCopiedCmd(true);
+      window.setTimeout(() => setCopiedCmd(false), 1800);
+    } catch {
+      // Clipboard API unavailable
+    }
+  }, [natAgentTemplate]);
 
   const fetchSessions = useCallback(async () => {
     setLoadingSessions(true);
@@ -91,9 +174,31 @@ export function LiveStudioView({
     void fetchSessions();
     const id = window.setInterval(() => {
       void fetchSessions();
-    }, 5000);
+    }, 4000);
     return () => window.clearInterval(id);
   }, [fetchSessions]);
+
+  useEffect(() => {
+    const onFsChange = () => {
+      setIsFullscreen(Boolean(document.fullscreenElement));
+    };
+    document.addEventListener('fullscreenchange', onFsChange);
+    return () => document.removeEventListener('fullscreenchange', onFsChange);
+  }, []);
+
+  const toggleFullscreen = useCallback(async () => {
+    const el = viewportShellRef.current;
+    if (!el) return;
+    try {
+      if (!document.fullscreenElement) {
+        await el.requestFullscreen();
+      } else {
+        await document.exitFullscreen();
+      }
+    } catch {
+      // Fullscreen request rejected by browser/policy
+    }
+  }, []);
 
   const disconnectWs = useCallback(() => {
     if (pingIntervalRef.current !== null) {
@@ -107,6 +212,7 @@ export function LiveStudioView({
     setWsState('disconnected');
     setPeerId(null);
     setHostConnected(false);
+    setMonitors([]);
     setRttMs(null);
     setFpsActual(0);
     setKbpsActual(0);
@@ -227,10 +333,17 @@ export function LiveStudioView({
           setHostConnected(msg.hostConnected);
           setHostLabel(msg.hostLabel);
           setRemoteControlCapable(msg.remoteControlCapable);
+          if (Array.isArray(msg.monitors)) setMonitors(msg.monitors);
+          if (typeof msg.activeMonitorIndex === 'number') setActiveMonitorIndex(msg.activeMonitorIndex);
         } else if (msg.type === 'session:state') {
           setHostConnected(msg.hostConnected);
           setHostLabel(msg.hostLabel);
           setRemoteControlCapable(msg.remoteControlCapable);
+          if (Array.isArray(msg.monitors)) setMonitors(msg.monitors);
+          if (typeof msg.activeMonitorIndex === 'number') setActiveMonitorIndex(msg.activeMonitorIndex);
+        } else if (msg.type === 'host:command-result') {
+          const res = msg as HostCommandResultMessage;
+          setWinApiFeedback({ ok: res.ok, text: res.detail });
         } else if (msg.type === 'session:error') {
           setErrorMsg(msg.message);
         }
@@ -244,24 +357,37 @@ export function LiveStudioView({
       ws.onerror = () => {
         setErrorMsg(
           targetMode === 'direct-node'
-            ? `Failed to connect to ${url}. Ensure desktop-host.mjs is running (or test with the built-in Node.js Host Engine URL).`
-            : 'WebSocket relay connection failed.',
+            ? `Failed to connect to ${url}. Ensure desktop-host.mjs is running on your host machine and reachable on this port.`
+            : 'WebSocket bridge connection failed.',
         );
       };
     },
     [defaultRelayWsUrl, disconnectWs, onSessionIdChange, pin, updateThroughputStats],
   );
 
-  // Auto-connect to the built-in Node.js Direct Host Engine on mount so Node -> Remote Browser works immediately
+  // Auto-connect to the selected real remote desktop session/host on mount
   useEffect(() => {
-    connectViewer('direct-node', defaultDirectWsUrl);
+    if (initialMode === 'direct-node' && initialWsUrl?.trim()) {
+      connectViewer('direct-node', initialWsUrl.trim());
+    } else {
+      connectViewer('nat-relay', initialSessionId);
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const selectMonitor = useCallback((index: number) => {
+    setActiveMonitorIndex(index);
+    const ws = wsRef.current;
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({ type: 'monitor:select', index }));
+    }
   }, []);
 
   const emitPointer = (
     action: PointerInputMessage['action'],
     e: React.PointerEvent<HTMLCanvasElement> | React.WheelEvent<HTMLCanvasElement>,
   ) => {
+    if (!remoteMouseEnabled) return;
     const ws = wsRef.current;
     const canvas = viewerCanvasRef.current;
     if (!ws || ws.readyState !== WebSocket.OPEN || !canvas) return;
@@ -271,9 +397,16 @@ export function LiveStudioView({
     const x = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
     const y = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
 
+    if (frameResolution.w > 0 && frameResolution.h > 0) {
+      setCursorCoords({
+        x: Math.round(x * frameResolution.w),
+        y: Math.round(y * frameResolution.h),
+      });
+    }
+
     if (action === 'move') {
       const now = performance.now();
-      if (now - lastMouseMoveSentRef.current < 32) return;
+      if (now - lastMouseMoveSentRef.current < 16) return;
       lastMouseMoveSentRef.current = now;
     }
 
@@ -289,7 +422,12 @@ export function LiveStudioView({
   };
 
   const emitKey = useCallback(
-    (action: 'down' | 'up', key: string, code: string, mods?: { ctrl?: boolean; shift?: boolean; alt?: boolean }) => {
+    (
+      action: 'down' | 'up',
+      key: string,
+      code: string,
+      mods?: { ctrl?: boolean; shift?: boolean; alt?: boolean; meta?: boolean },
+    ) => {
       const ws = wsRef.current;
       if (!ws || ws.readyState !== WebSocket.OPEN) return;
       const msg: KeyInputMessage = {
@@ -300,93 +438,123 @@ export function LiveStudioView({
         ctrlKey: mods?.ctrl,
         shiftKey: mods?.shift,
         altKey: mods?.alt,
+        metaKey: mods?.meta,
       };
       ws.send(JSON.stringify(msg));
+      setLastKeyEvent(`${action === 'down' ? '↓' : '↑'} ${code || key}`);
     },
     [],
   );
 
+  const sendWinApiCommand = useCallback((command: WinApiCommandId) => {
+    const ws = wsRef.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN) {
+      setWinApiFeedback({ ok: false, text: 'Connect to a Windows Node.js host first.' });
+      return;
+    }
+    if (!hostConnected) {
+      setWinApiFeedback({ ok: false, text: 'No host PC connected to this session yet.' });
+      return;
+    }
+    ws.send(JSON.stringify({ type: 'host:command', command }));
+    setWinApiFeedback({ ok: true, text: `Sent ${command}...` });
+  }, [hostConnected]);
+
+  // Global keyboard event listener for true remote keyboard control (keydown/keyup)
   useEffect(() => {
     if (!captureKeyboard || wsState !== 'connected') return;
+
+    const heldKeys = new Map<string, { key: string; code: string }>();
+
+    const isEditableTarget = (target: EventTarget | null): boolean =>
+      target instanceof HTMLInputElement ||
+      target instanceof HTMLTextAreaElement ||
+      target instanceof HTMLSelectElement ||
+      (target instanceof HTMLElement && target.isContentEditable);
+
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+      if (isEditableTarget(e.target)) return;
       e.preventDefault();
-      emitKey('down', e.key, e.code, { ctrl: e.ctrlKey, shift: e.shiftKey, alt: e.altKey });
+      heldKeys.set(e.code || e.key, { key: e.key, code: e.code });
+      emitKey('down', e.key, e.code, {
+        ctrl: e.ctrlKey,
+        shift: e.shiftKey,
+        alt: e.altKey,
+        meta: e.metaKey,
+      });
     };
+
     const onKeyUp = (e: KeyboardEvent) => {
-      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+      if (isEditableTarget(e.target)) return;
       e.preventDefault();
-      emitKey('up', e.key, e.code, { ctrl: e.ctrlKey, shift: e.shiftKey, alt: e.altKey });
+      heldKeys.delete(e.code || e.key);
+      emitKey('up', e.key, e.code, {
+        ctrl: e.ctrlKey,
+        shift: e.shiftKey,
+        alt: e.altKey,
+        meta: e.metaKey,
+      });
     };
-    window.addEventListener('keydown', onKeyDown);
-    window.addEventListener('keyup', onKeyUp);
+
+    const onWindowBlur = () => {
+      for (const item of heldKeys.values()) {
+        emitKey('up', item.key, item.code);
+      }
+      heldKeys.clear();
+    };
+
+    window.addEventListener('keydown', onKeyDown, true);
+    window.addEventListener('keyup', onKeyUp, true);
+    window.addEventListener('blur', onWindowBlur);
     return () => {
-      window.removeEventListener('keydown', onKeyDown);
-      window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('keyup', onKeyUp, true);
+      window.removeEventListener('blur', onWindowBlur);
     };
   }, [captureKeyboard, emitKey, wsState]);
 
+  const waitingForRealHost = frameResolution.w === 0;
+
   return (
-    <div className="space-y-6">
+    <div className="space-y-3">
       {/* Connection Bar */}
-      <div className="flex flex-col gap-4 rounded-xl border border-slate-800 bg-slate-900/60 p-5 lg:flex-row lg:items-center lg:justify-between">
-        <div className="flex flex-wrap items-center gap-3">
+      <div className="flex flex-col gap-2.5 rounded-lg border border-zinc-800 bg-[#0B0C0F]/90 p-3 backdrop-blur-sm lg:flex-row lg:items-center lg:justify-between">
+        <div className="flex flex-wrap items-center gap-2">
           {/* Mode Switch */}
-          <div className="flex items-center gap-1 rounded-lg border border-slate-800 bg-slate-950 p-1">
-            <button
-              type="button"
-              onClick={() => {
-                setMode('direct-node');
-                connectViewer('direct-node', directWsUrl);
-              }}
-              className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                mode === 'direct-node' ? 'bg-sky-600 text-white' : 'text-slate-400 hover:text-slate-100'
-              }`}
-            >
-              Direct Node &rarr; Browser
-            </button>
+          <div className="flex items-center gap-1 rounded-md border border-zinc-800 bg-[#050507] p-1">
             <button
               type="button"
               onClick={() => {
                 setMode('nat-relay');
-                disconnectWs();
+                connectViewer('nat-relay', sessionId);
               }}
-              className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                mode === 'nat-relay' ? 'bg-sky-600 text-white' : 'text-slate-400 hover:text-slate-100'
+              className={`rounded px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                mode === 'nat-relay'
+                  ? 'bg-emerald-500 text-zinc-950 font-semibold'
+                  : 'text-zinc-400 hover:text-zinc-100'
               }`}
             >
-              Signaling &amp; NAT Bridge
+              Remote PC (NAT Bridge)
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setMode('direct-node');
+                disconnectWs();
+              }}
+              className={`rounded px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                mode === 'direct-node'
+                  ? 'bg-emerald-500 text-zinc-950 font-semibold'
+                  : 'text-zinc-400 hover:text-zinc-100'
+              }`}
+            >
+              Direct LAN Host (ws://)
             </button>
           </div>
 
-          {mode === 'direct-node' ? (
+          {mode === 'nat-relay' ? (
             <div className="flex flex-wrap items-center gap-2">
-              <label htmlFor="direct-ws-url" className="text-xs text-slate-400 whitespace-nowrap">
-                Node Host WS
-              </label>
-              <input
-                id="direct-ws-url"
-                type="text"
-                value={directWsUrl}
-                onChange={(e) => setDirectWsUrl(e.target.value)}
-                className="w-64 sm:w-80 rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 font-mono text-xs text-slate-100 focus:border-sky-500 focus:outline-none"
-              />
-              {directWsUrl !== defaultDirectWsUrl && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setDirectWsUrl(defaultDirectWsUrl);
-                    connectViewer('direct-node', defaultDirectWsUrl);
-                  }}
-                  className="text-xs text-sky-400 hover:text-sky-300 cursor-pointer whitespace-nowrap"
-                >
-                  Use Built-in Node Engine
-                </button>
-              )}
-            </div>
-          ) : (
-            <div className="flex flex-wrap items-center gap-2">
-              <label htmlFor="relay-session-id" className="text-xs text-slate-400">
+              <label htmlFor="relay-session-id" className="text-xs text-zinc-400">
                 Session
               </label>
               <input
@@ -397,9 +565,9 @@ export function LiveStudioView({
                   setSessionId(e.target.value);
                   onSessionIdChange(e.target.value);
                 }}
-                className="w-32 rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 font-mono text-xs text-slate-100 focus:border-sky-500 focus:outline-none"
+                className="w-28 rounded-md border border-zinc-700 bg-[#050507] px-2.5 py-1 font-mono text-xs text-zinc-100 focus:border-emerald-500 focus:outline-none"
               />
-              <label htmlFor="relay-pin" className="text-xs text-slate-400">
+              <label htmlFor="relay-pin" className="text-xs text-zinc-400">
                 PIN
               </label>
               <input
@@ -408,40 +576,74 @@ export function LiveStudioView({
                 value={pin}
                 placeholder="Optional"
                 onChange={(e) => setPin(e.target.value)}
-                className="w-24 rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 font-mono text-xs text-slate-100 focus:border-sky-500 focus:outline-none"
+                className="w-24 rounded-md border border-zinc-700 bg-[#050507] px-2.5 py-1 font-mono text-xs text-zinc-100 focus:border-emerald-500 focus:outline-none"
+              />
+            </div>
+          ) : (
+            <div className="flex flex-wrap items-center gap-2">
+              <label htmlFor="direct-ws-url" className="text-xs text-zinc-400 whitespace-nowrap">
+                Host WS
+              </label>
+              <input
+                id="direct-ws-url"
+                type="text"
+                value={directWsUrl}
+                onChange={(e) => setDirectWsUrl(e.target.value)}
+                placeholder="ws://192.168.1.50:8080/ws"
+                className="w-60 sm:w-72 rounded-md border border-zinc-700 bg-[#050507] px-2.5 py-1 font-mono text-xs text-zinc-100 focus:border-emerald-500 focus:outline-none"
               />
             </div>
           )}
         </div>
 
-        {/* Live Telemetry & Connect Button */}
-        <div className="flex flex-wrap items-center gap-4">
-          <div className="flex items-center gap-3 text-xs font-mono tabular-nums text-slate-300">
+        {/* Live Telemetry & Connect / New Tab Actions */}
+        <div className="flex flex-wrap items-center gap-2.5">
+          <div className="flex items-center gap-2.5 text-xs font-mono tabular-nums text-zinc-300">
             <span className="inline-flex items-center gap-1.5">
               <span
                 className={`h-2 w-2 rounded-full ${
                   wsState === 'connected'
-                    ? 'bg-emerald-500'
+                    ? hostConnected
+                      ? 'bg-emerald-400'
+                      : 'bg-amber-400'
                     : wsState === 'connecting'
-                      ? 'bg-amber-500'
-                      : 'bg-slate-600'
+                      ? 'bg-amber-400'
+                      : 'bg-zinc-600'
                 }`}
               />
-              <span className="font-sans capitalize text-slate-200">{wsState}</span>
+              <span className="font-sans text-zinc-200">
+                {wsState === 'connected'
+                  ? hostConnected
+                    ? 'Streaming'
+                    : 'Waiting for PC'
+                  : wsState}
+              </span>
             </span>
-            <span className="text-slate-600">·</span>
+            <span className="text-zinc-600">·</span>
             <span>RTT {rttMs !== null ? `${rttMs} ms` : '—'}</span>
-            <span className="text-slate-600">·</span>
+            <span className="text-zinc-600">·</span>
             <span>{fpsActual} fps</span>
-            <span className="text-slate-600">·</span>
+            <span className="text-zinc-600">·</span>
             <span>{kbpsActual} KB/s</span>
           </div>
+
+          {!isStandaloneClient && (
+            <a
+              href={clientTabUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1.5 rounded-md border border-zinc-700 bg-zinc-900/90 px-2.5 py-1.5 text-xs font-medium text-zinc-200 transition-colors hover:border-zinc-500 hover:bg-zinc-800 whitespace-nowrap shrink-0"
+            >
+              <ExternalLink className="h-3.5 w-3.5 text-emerald-400" />
+              <span>Open Client in New Tab</span>
+            </a>
+          )}
 
           {wsState === 'connected' ? (
             <button
               type="button"
               onClick={disconnectWs}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-rose-500/40 bg-rose-950/50 px-3.5 py-2 text-xs font-medium text-rose-200 transition-colors hover:bg-rose-900/60 whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex items-center gap-1.5 rounded-md border border-rose-500/40 bg-rose-950/50 px-3 py-1.5 text-xs font-medium text-rose-200 transition-colors hover:bg-rose-900/60 whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Square className="h-3.5 w-3.5" />
               <span>Disconnect</span>
@@ -450,7 +652,7 @@ export function LiveStudioView({
             <button
               type="button"
               onClick={() => connectViewer(mode, mode === 'direct-node' ? directWsUrl : sessionId)}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 px-3.5 py-2 text-xs font-medium text-white transition-colors hover:bg-sky-500 whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex items-center gap-1.5 rounded-md bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-zinc-950 transition-colors hover:bg-emerald-400 whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Play className="h-3.5 w-3.5" />
               <span>Connect</span>
@@ -460,43 +662,97 @@ export function LiveStudioView({
       </div>
 
       {errorMsg && (
-        <div className="rounded-lg border border-amber-500/40 bg-amber-950/30 px-4 py-3 text-sm text-amber-100">
+        <div className="rounded-lg border border-amber-500/40 bg-amber-950/30 px-3 py-2 text-xs text-amber-100">
           {errorMsg}
         </div>
       )}
 
-      {/* Main Viewport + Info Sidebar */}
-      <div className="grid gap-6 lg:grid-cols-12">
-        <div className="lg:col-span-8">
-          <div className="rounded-xl border border-slate-800 bg-slate-900/50 overflow-hidden">
-            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 px-4 py-3">
-              <div className="flex flex-wrap items-center gap-2 text-xs text-slate-300">
-                <span>{hostConnected ? hostLabel : 'Waiting for Node.js Host'}</span>
-                <span className="text-slate-600">·</span>
-                <span className={hostConnected && remoteControlCapable ? 'text-emerald-400' : 'text-slate-400'}>
-                  {hostConnected && remoteControlCapable ? 'OS Controls Ready' : 'Idle'}
+      {/* Main Viewport + Sidebar */}
+      <div className="grid gap-3 lg:grid-cols-12">
+        <div className={isStandaloneClient ? 'lg:col-span-12' : 'lg:col-span-8'}>
+          <div
+            ref={viewportShellRef}
+            className={`rounded-lg border border-zinc-800 bg-[#0B0C0F]/95 backdrop-blur-sm overflow-hidden flex flex-col ${
+              isFullscreen ? 'h-screen w-screen rounded-none border-0 bg-black' : ''
+            }`}
+          >
+            {/* Remote Desktop Controls Header (also available inside Fullscreen!) */}
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-800 bg-[#0B0C0F] px-3 py-2 shrink-0">
+              <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-300">
+                <span className="font-medium text-zinc-100">
+                  {hostConnected ? hostLabel : 'No Host PC Connected'}
                 </span>
-                <span className="text-slate-600">·</span>
+                <span className="text-zinc-600">·</span>
+                <span className={hostConnected && remoteControlCapable ? 'text-emerald-400' : 'text-zinc-400'}>
+                  {hostConnected && remoteControlCapable ? 'OS Mouse & Keys Active' : 'Standby'}
+                </span>
+                <span className="text-zinc-600">·</span>
                 <span className="font-mono tabular-nums">
                   {frameResolution.w > 0 ? `${frameResolution.w}×${frameResolution.h}` : '—'}
                 </span>
-                <span className="text-slate-600">·</span>
+                {cursorCoords && (
+                  <>
+                    <span className="text-zinc-600">·</span>
+                    <span className="font-mono tabular-nums text-emerald-400">
+                      {cursorCoords.x},{cursorCoords.y}
+                    </span>
+                  </>
+                )}
+                {lastKeyEvent && (
+                  <>
+                    <span className="text-zinc-600">·</span>
+                    <span className="font-mono text-zinc-200">{lastKeyEvent}</span>
+                  </>
+                )}
+                <span className="text-zinc-600">·</span>
                 <span className="font-mono tabular-nums">Frames: {totalFrames}</span>
               </div>
 
               <div className="flex flex-wrap items-center gap-1.5">
+                {monitors.length > 0 && (
+                  <label className="inline-flex items-center gap-1 rounded border border-zinc-700 bg-[#050507] px-2 py-1 text-xs text-zinc-300">
+                    <MonitorIcon className="h-3 w-3 text-emerald-400 shrink-0" />
+                    <select
+                      aria-label="Select remote monitor"
+                      value={activeMonitorIndex}
+                      onChange={(e) => selectMonitor(Number(e.target.value))}
+                      className="bg-transparent font-mono text-xs text-zinc-100 focus:outline-none cursor-pointer"
+                    >
+                      {monitors.map((m) => (
+                        <option key={m.index} value={m.index} className="bg-[#0B0C0F] text-zinc-100">
+                          {m.name} ({m.width}×{m.height})
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => setRemoteMouseEnabled((v) => !v)}
+                  className={`inline-flex items-center gap-1 rounded border px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    remoteMouseEnabled
+                      ? 'border-emerald-400 bg-emerald-500 text-zinc-950 font-semibold'
+                      : 'border-zinc-700 bg-[#050507] text-zinc-300 hover:bg-zinc-800'
+                  }`}
+                >
+                  <MousePointer className="h-3 w-3" />
+                  <span>{remoteMouseEnabled ? 'Mouse: ON' : 'Mouse: OFF'}</span>
+                </button>
+
                 <button
                   type="button"
                   onClick={() => setCaptureKeyboard((v) => !v)}
-                  className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  className={`inline-flex items-center gap-1 rounded border px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                     captureKeyboard
-                      ? 'border-sky-500 bg-sky-600 text-white'
-                      : 'border-slate-700 bg-slate-950 text-slate-300 hover:bg-slate-800'
+                      ? 'border-emerald-400 bg-emerald-500 text-zinc-950 font-semibold'
+                      : 'border-zinc-700 bg-[#050507] text-zinc-300 hover:bg-zinc-800'
                   }`}
                 >
-                  <Keyboard className="h-3.5 w-3.5" />
-                  <span>{captureKeyboard ? 'Keyboard Captured' : 'Capture Keyboard'}</span>
+                  <Keyboard className="h-3 w-3" />
+                  <span>{captureKeyboard ? 'Keys: ON' : 'Keys: OFF'}</span>
                 </button>
+
                 <button
                   type="button"
                   onClick={() => {
@@ -504,20 +760,9 @@ export function LiveStudioView({
                     emitKey('up', 'Escape', 'Escape');
                   }}
                   disabled={wsState !== 'connected'}
-                  className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-xs text-slate-300 hover:bg-slate-800 disabled:opacity-40 cursor-pointer"
+                  className="rounded border border-zinc-700 bg-[#050507] px-2 py-1 font-mono text-xs text-zinc-300 hover:bg-zinc-800 disabled:opacity-40 cursor-pointer"
                 >
                   Esc
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    emitKey('down', 'Tab', 'Tab');
-                    emitKey('up', 'Tab', 'Tab');
-                  }}
-                  disabled={wsState !== 'connected'}
-                  className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-xs text-slate-300 hover:bg-slate-800 disabled:opacity-40 cursor-pointer"
-                >
-                  Tab
                 </button>
                 <button
                   type="button"
@@ -528,7 +773,7 @@ export function LiveStudioView({
                     emitKey('up', 'Control', 'ControlLeft');
                   }}
                   disabled={wsState !== 'connected'}
-                  className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-xs text-slate-300 hover:bg-slate-800 disabled:opacity-40 cursor-pointer"
+                  className="rounded border border-zinc-700 bg-[#050507] px-2 py-1 font-mono text-xs text-zinc-300 hover:bg-zinc-800 disabled:opacity-40 cursor-pointer"
                 >
                   Ctrl+C
                 </button>
@@ -541,20 +786,36 @@ export function LiveStudioView({
                     emitKey('up', 'Control', 'ControlLeft');
                   }}
                   disabled={wsState !== 'connected'}
-                  className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-xs text-slate-300 hover:bg-slate-800 disabled:opacity-40 cursor-pointer"
+                  className="rounded border border-zinc-700 bg-[#050507] px-2 py-1 font-mono text-xs text-zinc-300 hover:bg-zinc-800 disabled:opacity-40 cursor-pointer"
                 >
                   Ctrl+V
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => void toggleFullscreen()}
+                  className="inline-flex items-center gap-1 rounded border border-zinc-600 bg-zinc-900 px-2.5 py-1 text-xs font-medium text-zinc-100 hover:border-emerald-400 hover:text-emerald-400 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  {isFullscreen ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
+                  <span>{isFullscreen ? 'Exit Fullscreen' : 'Fullscreen'}</span>
                 </button>
               </div>
             </div>
 
-            <div className="relative flex min-h-[380px] items-center justify-center bg-slate-950 p-3">
+            {/* Canvas Stage */}
+            <div
+              className={`relative flex items-center justify-center bg-[#050507] ${
+                isFullscreen ? 'flex-1 p-0 bg-black' : 'min-h-[400px] p-1.5'
+              }`}
+            >
               <canvas
                 ref={viewerCanvasRef}
-                width={800}
-                height={450}
+                tabIndex={0}
+                width={1280}
+                height={720}
                 onPointerMove={(e) => emitPointer('move', e)}
                 onPointerDown={(e) => {
+                  e.currentTarget.focus();
                   e.currentTarget.setPointerCapture(e.pointerId);
                   emitPointer('down', e);
                 }}
@@ -564,74 +825,266 @@ export function LiveStudioView({
                   }
                   emitPointer('up', e);
                 }}
-                onWheel={(e) => emitPointer('wheel', e)}
+                onWheel={(e) => {
+                  if (remoteMouseEnabled) e.preventDefault();
+                  emitPointer('wheel', e);
+                }}
                 onContextMenu={(e) => e.preventDefault()}
-                className="max-h-[580px] w-full cursor-crosshair rounded-lg border border-slate-800 bg-black object-contain touch-none"
+                className={`${
+                  isFullscreen
+                    ? 'h-full w-full border-0 rounded-none'
+                    : isStandaloneClient
+                      ? 'max-h-[80vh] rounded-md border border-zinc-800'
+                      : 'max-h-[620px] rounded-md border border-zinc-800'
+                } w-full cursor-crosshair bg-black object-contain touch-none focus:outline-none focus:border-emerald-500/60`}
               />
 
-              {frameResolution.w === 0 && (
-                <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center p-6 text-center">
-                  <MousePointer className="h-6 w-6 text-slate-500" />
-                  <p className="mt-2 text-sm font-medium text-slate-300">
-                    {wsState === 'connected'
-                      ? 'Connected to Node.js host — awaiting binary frame...'
-                      : 'Click Connect to view a Node.js host stream.'}
-                  </p>
+              {waitingForRealHost && (
+                <div className="absolute inset-0 flex items-center justify-center p-4 bg-[#050507]/90">
+                  <div className="w-full max-w-xl rounded-lg border border-zinc-800 bg-[#0B0C0F] p-4 space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <MonitorIcon className="h-4 w-4 text-emerald-400" />
+                        <h2 className="text-sm font-semibold text-zinc-100">
+                          {mode === 'nat-relay'
+                            ? `Waiting for Real PC on Session "${sessionId}"`
+                            : 'Connect to Direct Node.js Host on Target PC'}
+                        </h2>
+                      </div>
+                      <span className="font-mono text-[11px] text-emerald-400">
+                        {wsState === 'connected' ? 'Bridge Ready' : wsState}
+                      </span>
+                    </div>
+
+                    <p className="text-xs leading-relaxed text-zinc-300">
+                      This web app runs in a headless cloud container with no physical monitor. To share a{' '}
+                      <strong className="text-zinc-100">real full-screen desktop with OS mouse &amp; keyboard control</strong>,
+                      run the native Node.js host on your Windows, macOS, or Linux machine:
+                    </p>
+
+                    {mode === 'nat-relay' ? (
+                      <>
+                        <div className="rounded-md border border-zinc-800 bg-[#050507] p-2.5 space-y-1.5">
+                          <div className="flex items-center justify-between text-[11px] text-zinc-400">
+                            <span>1. Download pre-configured agent (auto-connects to this URL)</span>
+                            <button
+                              type="button"
+                              onClick={() => void handleCopyNatCmd()}
+                              className="inline-flex items-center gap-1 text-emerald-400 hover:text-emerald-300 cursor-pointer"
+                            >
+                              {copiedCmd ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
+                              <span>{copiedCmd ? 'Copied' : 'Copy Command'}</span>
+                            </button>
+                          </div>
+                          <pre className="overflow-x-auto font-mono text-xs text-emerald-400">
+                            {natAgentTemplate.installCmd} && {natAgentTemplate.runCmd}
+                          </pre>
+                        </div>
+
+                        <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={handleDownloadNatAgent}
+                              className="inline-flex items-center gap-1.5 rounded-md bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-emerald-400 cursor-pointer"
+                            >
+                              <Download className="h-3.5 w-3.5" />
+                              <span>Download agent-nat.mjs</span>
+                            </button>
+                            {onNavigateToAgents && (
+                              <button
+                                type="button"
+                                onClick={onNavigateToAgents}
+                                className="rounded-md border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-800 cursor-pointer"
+                              >
+                                View All Host Scripts
+                              </button>
+                            )}
+                          </div>
+
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setMode('direct-node');
+                              setDirectWsUrl(defaultLoopbackWsUrl);
+                              connectViewer('direct-node', defaultLoopbackWsUrl);
+                            }}
+                            className="text-[11px] text-zinc-500 hover:text-zinc-300 underline cursor-pointer"
+                          >
+                            Test Loopback Engine Only
+                          </button>
+                        </div>
+                      </>
+                    ) : (
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                        <p className="font-mono text-xs text-zinc-400">
+                          Run <span className="text-emerald-400">node desktop-host.mjs</span> on your PC, enter its{' '}
+                          <span className="text-zinc-200">ws://&lt;ip&gt;:8080/ws</span> above, and click Connect.
+                        </p>
+                        {onNavigateToAgents && (
+                          <button
+                            type="button"
+                            onClick={onNavigateToAgents}
+                            className="rounded-md bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-emerald-400 cursor-pointer"
+                          >
+                            Get desktop-host.mjs
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
                 </div>
               )}
             </div>
           </div>
         </div>
 
-        {/* Right Column: Architecture Explanation + Active NAT Sessions */}
-        <div className="space-y-4 lg:col-span-4">
-          <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-4 space-y-3">
-            <div className="flex items-center gap-2">
-              <Server className="h-4 w-4 text-sky-400" />
-              <h2 className="text-sm font-semibold text-slate-100">
-                {mode === 'direct-node' ? 'Active: Direct Node.js -> Browser' : 'Signaling & Strict-NAT Bridge'}
-              </h2>
+        {/* Right Column: Session & Connection Details */}
+        {!isStandaloneClient && (
+          <div className="space-y-3 lg:col-span-4">
+            <div className="rounded-lg border border-zinc-800 bg-[#0B0C0F]/90 p-3 space-y-2.5 backdrop-blur-sm">
+              <div className="flex items-center gap-2">
+                <Server className="h-4 w-4 text-emerald-400" />
+                <h2 className="text-sm font-semibold text-zinc-100">
+                  {mode === 'nat-relay' ? 'Strict-NAT Bridge & Signaling' : 'Direct LAN Node.js Host'}
+                </h2>
+              </div>
+              <p className="text-xs leading-relaxed text-zinc-300">
+                {mode === 'nat-relay'
+                  ? 'Your PC runs agent-nat.mjs, captures the full physical monitor via node-screenshots, injects OS mouse/keyboard input via koffi (DPI-aware Win32 / X11 / CoreGraphics), and bridges outbound over port 443.'
+                  : 'Connects directly from this Remote Browser to desktop-host.mjs on your LAN or tunnel with zero relay hop.'}
+              </p>
+              <div className="border-t border-zinc-800 pt-2.5 space-y-1.5 text-xs text-zinc-400">
+                <div className="flex justify-between gap-2">
+                  <span className="shrink-0">Bridge WS</span>
+                  <span className="font-mono text-emerald-400 truncate">{defaultRelayWsUrl}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span>Peer ID</span>
+                  <span className="font-mono text-zinc-200">{peerId ?? '—'}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span>Mouse Cadence</span>
+                  <span className="font-mono text-zinc-200">60 Hz (16 ms) · Normalized [0..1]</span>
+                </div>
+              </div>
+              {onNavigateToAgents && (
+                <button
+                  type="button"
+                  onClick={onNavigateToAgents}
+                  className="w-full rounded-md border border-zinc-700 bg-[#050507] px-3 py-1.5 text-xs font-medium text-emerald-400 hover:bg-zinc-800 cursor-pointer"
+                >
+                  {mode === 'nat-relay'
+                    ? 'Configure & Download agent-nat.mjs →'
+                    : 'Configure & Download desktop-host.mjs →'}
+                </button>
+              )}
             </div>
-            <p className="text-xs leading-relaxed text-slate-300">
-              {mode === 'direct-node'
-                ? 'There is no Host browser tab here. Node.js on the server renders the RGBA framebuffer, encodes PNG frames using node:zlib, pushes binary WebSocket packets straight to this browser, and processes mouse drags, clicks, and keystrokes inside Node.js.'
-                : 'For strict NAT / zero open ports: your PC connects outbound to this Signaling & Bridge Server over port 443 (WSS). Supports both WebRTC SDP/ICE signaling and WSS binary frame bridging.'}
-            </p>
-            <div className="border-t border-slate-800 pt-3 space-y-2 text-xs text-slate-400">
-              <div className="flex justify-between gap-2">
-                <span className="shrink-0">Bridge WS</span>
-                <span className="font-mono text-sky-300 truncate">{defaultRelayWsUrl}</span>
-              </div>
-              <div className="flex justify-between">
-                <span>Peer ID</span>
-                <span className="font-mono text-slate-200">{peerId ?? '—'}</span>
-              </div>
-              <div className="flex justify-between">
-                <span>Packet Format</span>
-                <span className="font-mono text-slate-200">0x01 · 13B hdr + img</span>
-              </div>
-            </div>
-            {onNavigateToAgents && (
-              <button
-                type="button"
-                onClick={onNavigateToAgents}
-                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs font-medium text-sky-400 hover:bg-slate-800 cursor-pointer"
-              >
-                {mode === 'direct-node'
-                  ? 'Download desktop-host.mjs for Your PC →'
-                  : 'Download agent-nat.mjs & signaling-bridge.mjs →'}
-              </button>
-            )}
-          </div>
 
-          {mode === 'nat-relay' && (
-            <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-4 space-y-3">
+            {/* Native Windows API Remote Controls (koffi FFI on Windows Host) */}
+            <div className="rounded-lg border border-zinc-800 bg-[#0B0C0F]/90 p-3 space-y-2.5 backdrop-blur-sm">
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="text-sm font-semibold text-zinc-100">Native Windows API Controls</h2>
+                <span className="font-mono text-[11px] text-emerald-400">koffi DLL FFI</span>
+              </div>
+              <p className="text-[11px] leading-relaxed text-zinc-400">
+                Node.js executes Win32 DLL calls directly on the Windows host (<code className="text-zinc-200">winmm.dll</code>,{' '}
+                <code className="text-zinc-200">user32.dll</code>, <code className="text-zinc-200">kernel32.dll</code>).
+              </p>
+
+              <div className="grid grid-cols-2 gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => sendWinApiCommand('cd:open')}
+                  className="inline-flex items-center justify-center gap-1.5 rounded border border-zinc-700 bg-[#050507] px-2 py-1.5 text-xs text-zinc-200 hover:border-emerald-500/60 hover:text-emerald-300 cursor-pointer"
+                >
+                  <Disc className="h-3.5 w-3.5 text-emerald-400" />
+                  <span>Open CD Tray</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => sendWinApiCommand('cd:close')}
+                  className="inline-flex items-center justify-center gap-1.5 rounded border border-zinc-700 bg-[#050507] px-2 py-1.5 text-xs text-zinc-200 hover:border-emerald-500/60 hover:text-emerald-300 cursor-pointer"
+                >
+                  <Disc className="h-3.5 w-3.5 text-zinc-400" />
+                  <span>Close CD Tray</span>
+                </button>
+              </div>
+
+              <div className="grid grid-cols-4 gap-1.5">
+                {([
+                  ['screen:rotate-0', '0°'],
+                  ['screen:rotate-90', '90°'],
+                  ['screen:rotate-180', '180°'],
+                  ['screen:rotate-270', '270°'],
+                ] as const).map(([cmd, label]) => (
+                  <button
+                    key={cmd}
+                    type="button"
+                    onClick={() => sendWinApiCommand(cmd)}
+                    className="inline-flex items-center justify-center gap-1 rounded border border-zinc-700 bg-[#050507] px-2 py-1.5 font-mono text-xs text-zinc-200 hover:border-emerald-500/60 hover:text-emerald-300 cursor-pointer"
+                  >
+                    <RotateCw className="h-3 w-3 text-emerald-400" />
+                    <span>{label}</span>
+                  </button>
+                ))}
+              </div>
+
+              <div className="grid grid-cols-4 gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => sendWinApiCommand('win:lock')}
+                  className="inline-flex items-center justify-center gap-1 rounded border border-zinc-700 bg-[#050507] px-2 py-1.5 text-[11px] text-zinc-200 hover:border-emerald-500/60 cursor-pointer"
+                >
+                  <Lock className="h-3 w-3 text-emerald-400" />
+                  <span>Lock</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => sendWinApiCommand('win:monitor-off')}
+                  className="inline-flex items-center justify-center gap-1 rounded border border-zinc-700 bg-[#050507] px-2 py-1.5 text-[11px] text-zinc-200 hover:border-emerald-500/60 cursor-pointer"
+                >
+                  <Power className="h-3 w-3 text-amber-400" />
+                  <span>Sleep</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => sendWinApiCommand('win:mute')}
+                  className="inline-flex items-center justify-center gap-1 rounded border border-zinc-700 bg-[#050507] px-2 py-1.5 text-[11px] text-zinc-200 hover:border-emerald-500/60 cursor-pointer"
+                >
+                  <VolumeX className="h-3 w-3 text-emerald-400" />
+                  <span>Mute</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => sendWinApiCommand('win:beep')}
+                  className="inline-flex items-center justify-center gap-1 rounded border border-zinc-700 bg-[#050507] px-2 py-1.5 text-[11px] text-zinc-200 hover:border-emerald-500/60 cursor-pointer"
+                >
+                  <Bell className="h-3 w-3 text-emerald-400" />
+                  <span>Beep</span>
+                </button>
+              </div>
+
+              {winApiFeedback && (
+                <div
+                  className={`rounded border px-2.5 py-1.5 font-mono text-[11px] ${
+                    winApiFeedback.ok
+                      ? 'border-emerald-500/40 bg-emerald-950/30 text-emerald-300'
+                      : 'border-amber-500/40 bg-amber-950/30 text-amber-200'
+                  }`}
+                >
+                  {winApiFeedback.text}
+                </div>
+              )}
+            </div>
+
+            <div className="rounded-lg border border-zinc-800 bg-[#0B0C0F]/90 p-3 space-y-2.5 backdrop-blur-sm">
               <div className="flex items-center justify-between">
-                <h2 className="text-sm font-semibold text-slate-100">Active NAT Sessions</h2>
+                <h2 className="text-sm font-semibold text-zinc-100">Active Remote PC Sessions</h2>
                 <button
                   type="button"
                   onClick={() => void fetchSessions()}
-                  className="inline-flex items-center gap-1 text-xs text-slate-400 hover:text-slate-200 cursor-pointer"
+                  className="inline-flex items-center gap-1 text-xs text-zinc-400 hover:text-zinc-200 cursor-pointer"
                 >
                   <RefreshCw className={`h-3.5 w-3.5 ${loadingSessions ? 'animate-spin' : ''}`} />
                   <span>Refresh</span>
@@ -639,37 +1092,39 @@ export function LiveStudioView({
               </div>
 
               {activeSessions.length === 0 ? (
-                <p className="text-xs leading-relaxed text-slate-400 py-1">
-                  No reverse-connected Node.js hosts on <code className="text-sky-300">/ws</code> yet. Run{' '}
-                  <code className="text-sky-300">agent-nat.mjs</code> on your machine or switch to{' '}
-                  <strong className="text-slate-200">Direct Node &rarr; Browser</strong>.
+                <p className="text-xs leading-relaxed text-zinc-400 py-1">
+                  No Node.js hosts connected on <code className="text-emerald-400">/ws</code> yet. Download{' '}
+                  <code className="text-emerald-400">agent-nat.mjs</code> and run it on your PC to appear here
+                  automatically.
                 </p>
               ) : (
-                <div className="divide-y divide-slate-800/80">
+                <div className="divide-y divide-zinc-800/80">
                   {activeSessions.map((s) => (
-                    <div key={s.sessionId} className="flex items-center justify-between py-2.5 gap-2">
+                    <div key={s.sessionId} className="flex items-center justify-between py-2 gap-2">
                       <div className="min-w-0">
                         <div className="flex items-center gap-2">
                           <span
                             className={`h-2 w-2 rounded-full shrink-0 ${
-                              s.hostConnected ? 'bg-emerald-500' : 'bg-amber-500'
+                              s.hostConnected ? 'bg-emerald-400' : 'bg-amber-400'
                             }`}
                           />
-                          <span className="font-mono text-xs font-medium text-slate-100 truncate">
+                          <span className="font-mono text-xs font-medium text-zinc-100 truncate">
                             {s.sessionId}
                           </span>
                         </div>
-                        <div className="mt-0.5 text-[11px] text-slate-400 truncate">
+                        <div className="mt-0.5 text-[11px] text-zinc-400 truncate">
                           {s.hostLabel}
+                          {s.width > 0 ? ` · ${s.width}×${s.height}` : ''}
                         </div>
                       </div>
                       <button
                         type="button"
                         onClick={() => {
+                          setMode('nat-relay');
                           setSessionId(s.sessionId);
                           connectViewer('nat-relay', s.sessionId);
                         }}
-                        className="rounded-md border border-slate-700 bg-slate-950 px-2.5 py-1 text-xs text-sky-400 hover:bg-slate-800 whitespace-nowrap shrink-0 cursor-pointer"
+                        className="rounded border border-zinc-700 bg-[#050507] px-2.5 py-1 text-xs text-emerald-400 hover:bg-zinc-800 whitespace-nowrap shrink-0 cursor-pointer"
                       >
                         Join
                       </button>
@@ -678,8 +1133,8 @@ export function LiveStudioView({
                 </div>
               )}
             </div>
-          )}
-        </div>
+          </div>
+        )}
       </div>
     </div>
   );

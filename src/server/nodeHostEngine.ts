@@ -126,7 +126,7 @@ export class NodeHostEngine {
   ];
   private strokes: Stroke[] = [];
   private lines: string[] = [
-    'NODEDESK DIRECT HOST ENGINE',
+    'SUB DIRECT HOST ENGINE',
     `PID: ${process.pid}  PLATFORM: ${process.platform}`,
     'TYPE ANYWHERE OR DRAG WINDOW',
     '> ',

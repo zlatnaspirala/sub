@@ -68,7 +68,6 @@ export function PipelineMathView() {
     const rawMbps = (rawFrameBytes * 8 * fps) / 1_000_000;
 
     const activityFactor = strategy.scalesWithActivity ? Math.max(0.05, activityPct / 100) : 1;
-    // For H.264/VP9 inter-frame, bandwidth doesn't drop linearly to 0 because of I-frames & headers
     const effectiveRatio =
       strategy.id === 'webcodecs-h264'
         ? strategy.baseRatio * (0.35 + 0.65 * activityFactor)
@@ -95,27 +94,27 @@ export function PipelineMathView() {
   }, [resolution, fps, strategy, activityPct]);
 
   return (
-    <div className="space-y-8">
+    <div className="space-y-4">
       <div>
-        <h1 className="text-2xl font-semibold tracking-tight text-slate-50">
+        <h1 className="text-xl font-semibold tracking-tight text-zinc-50">
           Frame Pipeline &amp; Bandwidth Calculator
         </h1>
-        <p className="mt-1 text-sm text-slate-400">
+        <p className="mt-0.5 text-xs text-zinc-400">
           Model why raw Node.js buffers saturate TCP and when dirty-tile diffing or WebCodecs becomes necessary in Client JS.
         </p>
       </div>
 
       {/* Controls Grid */}
-      <div className="grid gap-6 rounded-xl border border-slate-800 bg-slate-900/50 p-6 md:grid-cols-2 lg:grid-cols-4">
+      <div className="grid gap-3.5 rounded-lg border border-zinc-800 bg-[#0B0C0F]/90 p-4 backdrop-blur-sm md:grid-cols-2 lg:grid-cols-4">
         <div className="space-y-2">
-          <label htmlFor="res-select" className="block text-xs font-medium text-slate-400">
+          <label htmlFor="res-select" className="block text-xs font-medium text-zinc-400">
             Desktop Resolution
           </label>
           <select
             id="res-select"
             value={resIndex}
             onChange={(e) => setResIndex(Number(e.target.value))}
-            className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 focus:border-sky-500 focus:outline-none"
+            className="w-full rounded-lg border border-zinc-700 bg-[#050507] px-3 py-2 text-sm text-zinc-100 focus:border-emerald-500 focus:outline-none"
           >
             {RESOLUTIONS.map((r, i) => (
               <option key={r.label} value={i}>
@@ -127,10 +126,10 @@ export function PipelineMathView() {
 
         <div className="space-y-2">
           <div className="flex items-center justify-between text-xs">
-            <label htmlFor="fps-range" className="font-medium text-slate-400">
+            <label htmlFor="fps-range" className="font-medium text-zinc-400">
               Target Frame Rate
             </label>
-            <span className="font-mono text-slate-200 tabular-nums">{fps} fps</span>
+            <span className="font-mono text-zinc-200 tabular-nums">{fps} fps</span>
           </div>
           <input
             id="fps-range"
@@ -140,9 +139,9 @@ export function PipelineMathView() {
             step={1}
             value={fps}
             onChange={(e) => setFps(Number(e.target.value))}
-            className="w-full accent-sky-500"
+            className="w-full accent-emerald-500"
           />
-          <div className="flex justify-between text-[11px] font-mono text-slate-500 tabular-nums">
+          <div className="flex justify-between text-[11px] font-mono text-zinc-500 tabular-nums">
             <span>5 fps</span>
             <span>30 fps</span>
             <span>60 fps</span>
@@ -150,14 +149,14 @@ export function PipelineMathView() {
         </div>
 
         <div className="space-y-2">
-          <label htmlFor="strategy-select" className="block text-xs font-medium text-slate-400">
+          <label htmlFor="strategy-select" className="block text-xs font-medium text-zinc-400">
             Encoding Strategy
           </label>
           <select
             id="strategy-select"
             value={strategyId}
             onChange={(e) => setStrategyId(e.target.value as StrategyId)}
-            className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 focus:border-sky-500 focus:outline-none"
+            className="w-full rounded-lg border border-zinc-700 bg-[#050507] px-3 py-2 text-sm text-zinc-100 focus:border-emerald-500 focus:outline-none"
           >
             {STRATEGIES.map((s) => (
               <option key={s.id} value={s.id}>
@@ -169,10 +168,10 @@ export function PipelineMathView() {
 
         <div className="space-y-2">
           <div className="flex items-center justify-between text-xs">
-            <label htmlFor="activity-range" className="font-medium text-slate-400">
+            <label htmlFor="activity-range" className="font-medium text-zinc-400">
               Changed Screen Area
             </label>
-            <span className="font-mono text-slate-200 tabular-nums">{activityPct}%</span>
+            <span className="font-mono text-zinc-200 tabular-nums">{activityPct}%</span>
           </div>
           <input
             id="activity-range"
@@ -183,9 +182,9 @@ export function PipelineMathView() {
             value={activityPct}
             disabled={!strategy.scalesWithActivity}
             onChange={(e) => setActivityPct(Number(e.target.value))}
-            className="w-full accent-sky-500 disabled:opacity-40"
+            className="w-full accent-emerald-500 disabled:opacity-40"
           />
-          <div className="flex justify-between text-[11px] text-slate-500">
+          <div className="flex justify-between text-[11px] text-zinc-500">
             <span>Typing (5%)</span>
             <span>Scroll (45%)</span>
             <span>Video (100%)</span>
@@ -194,77 +193,77 @@ export function PipelineMathView() {
       </div>
 
       {/* Strategy Summary */}
-      <div className="text-sm text-slate-300">
-        <span className="font-medium text-slate-100">{strategy.label}:</span> {strategy.description}
+      <div className="text-sm text-zinc-300">
+        <span className="font-medium text-zinc-100">{strategy.label}:</span> {strategy.description}
       </div>
 
-      {/* Output Metrics Table / Strip */}
-      <div className="grid gap-px overflow-hidden rounded-xl border border-slate-800 bg-slate-800 sm:grid-cols-2 lg:grid-cols-4">
-        <div className="bg-slate-900/90 p-5">
-          <div className="text-xs text-slate-400">Raw Uncompressed Frame</div>
-          <div className="mt-2 font-mono text-2xl font-semibold text-slate-100 tabular-nums">
+      {/* Output Metrics Strip */}
+      <div className="grid gap-px overflow-hidden rounded-lg border border-zinc-800 bg-zinc-800 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="bg-[#0B0C0F]/95 p-3.5">
+          <div className="text-xs text-zinc-400">Raw Uncompressed Frame</div>
+          <div className="mt-1 font-mono text-xl font-semibold text-zinc-100 tabular-nums">
             {stats.rawFrameMB.toFixed(2)} MB
           </div>
-          <div className="mt-1 font-mono text-xs text-slate-500 tabular-nums">
+          <div className="mt-0.5 font-mono text-[11px] text-zinc-500 tabular-nums">
             {stats.rawMbps.toFixed(0)} Mbps uncompressed at {fps} fps
           </div>
         </div>
 
-        <div className="bg-slate-900/90 p-5">
-          <div className="text-xs text-slate-400">Encoded Payload / Frame</div>
-          <div className="mt-2 font-mono text-2xl font-semibold text-sky-400 tabular-nums">
+        <div className="bg-[#0B0C0F]/95 p-3.5">
+          <div className="text-xs text-zinc-400">Encoded Payload / Frame</div>
+          <div className="mt-1 font-mono text-xl font-semibold text-emerald-400 tabular-nums">
             {stats.encodedFrameKB >= 1024
               ? `${(stats.encodedFrameKB / 1024).toFixed(2)} MB`
               : `${stats.encodedFrameKB.toFixed(1)} KB`}
           </div>
-          <div className="mt-1 font-mono text-xs text-slate-500 tabular-nums">
+          <div className="mt-0.5 font-mono text-[11px] text-zinc-500 tabular-nums">
             +13 B binary header per WS packet
           </div>
         </div>
 
-        <div className="bg-slate-900/90 p-5">
-          <div className="text-xs text-slate-400">Binary WebSocket Bitrate</div>
-          <div className="mt-2 font-mono text-2xl font-semibold text-slate-100 tabular-nums">
+        <div className="bg-[#0B0C0F]/95 p-3.5">
+          <div className="text-xs text-zinc-400">Binary WebSocket Bitrate</div>
+          <div className="mt-1 font-mono text-xl font-semibold text-zinc-100 tabular-nums">
             {stats.binaryMbps.toFixed(2)} Mbps
           </div>
-          <div className="mt-1 font-mono text-xs text-amber-400 tabular-nums">
+          <div className="mt-0.5 font-mono text-[11px] text-amber-400 tabular-nums">
             {stats.base64Mbps.toFixed(2)} Mbps if Base64 JSON
           </div>
         </div>
 
-        <div className="bg-slate-900/90 p-5">
-          <div className="text-xs text-slate-400">Est. Client JS Decode</div>
+        <div className="bg-[#0B0C0F]/95 p-3.5">
+          <div className="text-xs text-zinc-400">Est. Client JS Decode</div>
           <div
-            className={`mt-2 font-mono text-2xl font-semibold tabular-nums ${
+            className={`mt-1 font-mono text-xl font-semibold tabular-nums ${
               stats.withinBudget ? 'text-emerald-400' : 'text-rose-400'
             }`}
           >
             {stats.decodeMs.toFixed(1)} ms
           </div>
-          <div className="mt-1 font-mono text-xs text-slate-500 tabular-nums">
+          <div className="mt-0.5 font-mono text-[11px] text-zinc-500 tabular-nums">
             Frame budget: {stats.frameBudgetMs.toFixed(1)} ms ({stats.withinBudget ? 'Healthy' : 'Drops frames'})
           </div>
         </div>
       </div>
 
       {/* Concrete Engineering Advice */}
-      <section className="rounded-xl border border-slate-800 bg-slate-900/40 p-6 space-y-3">
-        <h2 className="text-base font-semibold text-slate-100">Engineering Takeaways for Node.js + Client JS</h2>
-        <ul className="space-y-2 text-sm text-slate-300 list-disc pl-5">
+      <section className="rounded-lg border border-zinc-800 bg-[#0B0C0F]/90 p-4 space-y-2 backdrop-blur-sm">
+        <h2 className="text-sm font-semibold text-zinc-100">Engineering Takeaways for Node.js + Client JS</h2>
+        <ul className="space-y-1.5 text-xs text-zinc-300 list-disc pl-4">
           <li>
-            Always send frames as <strong className="text-slate-100">binary WebSocket frames</strong> (
-            <code className="text-sky-300">ws.binaryType = &apos;arraybuffer&apos;</code>), never Base64 strings inside JSON.
+            Always send frames as <strong className="text-zinc-100">binary WebSocket frames</strong> (
+            <code className="text-emerald-400">ws.binaryType = &apos;arraybuffer&apos;</code>), never Base64 strings inside JSON.
             Base64 adds 33% bandwidth and forces main-thread UTF-16 string allocation before decoding.
           </li>
           <li>
-            Use <code className="text-sky-300">createImageBitmap(new Blob([payload], &#123; type: &apos;image/webp&apos; &#125;))</code>{' '}
-            on the client instead of <code className="text-slate-200">new Image()</code> + Data URLs. It decodes asynchronously
+            Use <code className="text-emerald-400">createImageBitmap(new Blob([payload], &#123; type: &apos;image/webp&apos; &#125;))</code>{' '}
+            on the client instead of <code className="text-zinc-200">new Image()</code> + Data URLs. It decodes asynchronously
             off the main JS thread.
           </li>
           <li>
-            If you stay with Node.js + <code className="text-sky-300">ws</code> (TCP), implement{' '}
-            <strong className="text-slate-100">frame dropping on backpressure</strong>: skip sending a new frame whenever{' '}
-            <code className="text-slate-200">ws.bufferedAmount</code> exceeds ~1–2 MB, preventing latency from spiraling into seconds.
+            When running Node.js + <code className="text-emerald-400">ws</code> (TCP), implement{' '}
+            <strong className="text-zinc-100">frame dropping on backpressure</strong>: skip sending a new frame whenever{' '}
+            <code className="text-zinc-200">ws.bufferedAmount</code> exceeds ~1–2 MB, preventing latency from spiraling into seconds.
           </li>
         </ul>
       </section>

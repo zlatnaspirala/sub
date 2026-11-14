@@ -26,11 +26,11 @@ export const ARCHITECTURE_MATRIX: ArchitectureOption[] = [
     inputLayer: 'koffi FFI calling user32.dll / libXtst / CoreGraphics',
     encoding: 'JPEG / WebP binary frames directly from Node.js',
     clientDecoder: 'createImageBitmap() + HTML5 Canvas (served by Node)',
-    externalBinaries: 'None (no FFmpeg, no C#, no Host browser)',
+    externalBinaries: 'None (all npm N-API / FFI packages)',
     typicalLatency: '20 – 45 ms LAN',
     verdict: 'Direct Node -> Browser',
     summary:
-      'Exact 1:1 replacement for a C# + FFmpeg server. A single Node.js process serves the Remote Browser viewer, captures the OS screen, and executes mouse/keyboard events.',
+      'Single-process Node.js remote desktop host: serves the Remote Browser viewer, captures the OS screen natively, and executes mouse/keyboard events.',
   },
   {
     id: 'direct-koffi-win32',
@@ -43,7 +43,7 @@ export const ARCHITECTURE_MATRIX: ArchitectureOption[] = [
     typicalLatency: '25 – 60 ms LAN',
     verdict: 'Direct Node -> Browser',
     summary:
-      'Calls Windows GDI and User32 C APIs straight from JavaScript via koffi—no C# P/Invoke and no FFmpeg executable.',
+      'Calls Windows GDI and User32 C APIs straight from JavaScript via koffi with zero external native toolchains.',
   },
   {
     id: 'direct-nutjs-sharp',
@@ -78,11 +78,11 @@ export const ARCHITECTURE_MATRIX: ArchitectureOption[] = [
     inputLayer: 'WebRTC DataChannel -> koffi',
     encoding: 'Hardware H.264 / VP9 keyframes + deltas',
     clientDecoder: 'WebCodecs VideoDecoder -> Canvas / WebGL',
-    externalBinaries: 'Optional encoder addon or GStreamer/FFmpeg',
+    externalBinaries: 'Optional hardware encoder addon',
     typicalLatency: '12 – 30 ms LAN/WAN',
     verdict: 'Hybrid / Reference',
     summary:
-      'Upgrade path if you need 60fps video playback or gaming over WAN: replaces per-frame JPEG over TCP with hardware H.264/VP9 over UDP.',
+      'Low-latency upgrade path for 60fps video playback or gaming over WAN using hardware H.264/VP9 streams over UDP.',
   },
 ];
 
@@ -98,10 +98,19 @@ export interface AgentStackTemplate {
   generateCode: (params: { port: number; wsUrl: string; sessionId: string; pin: string; fps: number }) => string;
 }
 
-const SHARED_KOFFI_INPUT_DRIVER = `// --- Cross-Platform OS Native Input Driver via koffi FFI ---
-function createInputDriver(screenW, screenH) {
+const SHARED_KOFFI_INPUT_DRIVER = `// --- Cross-Platform OS Native Input Driver via koffi FFI (Windows / Linux X11 / macOS) ---
+function createInputDriver(initialW, initialH, initialX = 0, initialY = 0) {
+  let bounds = { x: initialX, y: initialY, w: initialW, h: initialH };
+  const setBounds = (x, y, w, h) => {
+    bounds = { x, y, w, h };
+  };
+
   if (process.platform === 'win32') {
     const user32 = koffi.load('user32.dll');
+    try {
+      const SetProcessDPIAware = user32.func('bool __stdcall SetProcessDPIAware()');
+      SetProcessDPIAware();
+    } catch {}
     const SetCursorPos = user32.func('bool __stdcall SetCursorPos(int X, int Y)');
     const mouse_event = user32.func('void __stdcall mouse_event(uint32 dwFlags, uint32 dx, uint32 dy, int32 dwData, uintptr dwExtraInfo)');
     const keybd_event = user32.func('void __stdcall keybd_event(uint8 bVk, uint8 bScan, uint32 dwFlags, uintptr dwExtraInfo)');
@@ -118,9 +127,10 @@ function createInputDriver(screenW, screenH) {
     };
 
     return {
+      setBounds,
       pointer(msg) {
-        const px = Math.round(Math.max(0, Math.min(1, msg.x)) * screenW);
-        const py = Math.round(Math.max(0, Math.min(1, msg.y)) * screenH);
+        const px = bounds.x + Math.round(Math.max(0, Math.min(1, msg.x)) * Math.max(1, bounds.w - 1));
+        const py = bounds.y + Math.round(Math.max(0, Math.min(1, msg.y)) * Math.max(1, bounds.h - 1));
         SetCursorPos(px, py);
         if (msg.action === 'down') {
           const flag = msg.button === 2 ? 0x0008 : msg.button === 1 ? 0x0020 : 0x0002;
@@ -128,8 +138,9 @@ function createInputDriver(screenW, screenH) {
         } else if (msg.action === 'up') {
           const flag = msg.button === 2 ? 0x0010 : msg.button === 1 ? 0x0040 : 0x0004;
           mouse_event(flag, 0, 0, 0, 0);
-        } else if (msg.action === 'wheel') {
-          mouse_event(0x0800, 0, 0, Math.round(-(msg.deltaY || 0)), 0);
+        } else if (msg.action === 'wheel' && msg.deltaY) {
+          const delta = Math.round(Math.max(-3, Math.min(3, -(msg.deltaY || 0) / 100)) * 120);
+          mouse_event(0x0800, 0, 0, delta, 0);
         }
       },
       key(msg) {
@@ -172,10 +183,11 @@ function createInputDriver(screenW, screenH) {
     };
 
     return {
+      setBounds,
       pointer(msg) {
         if (!display) return;
-        const px = Math.round(Math.max(0, Math.min(1, msg.x)) * screenW);
-        const py = Math.round(Math.max(0, Math.min(1, msg.y)) * screenH);
+        const px = bounds.x + Math.round(Math.max(0, Math.min(1, msg.x)) * Math.max(1, bounds.w - 1));
+        const py = bounds.y + Math.round(Math.max(0, Math.min(1, msg.y)) * Math.max(1, bounds.h - 1));
         XTestFakeMotionEvent(display, -1, px, py, 0);
         if (msg.action === 'down' || msg.action === 'up') {
           const btn = msg.button === 2 ? 3 : msg.button === 1 ? 2 : 1;
@@ -201,41 +213,234 @@ function createInputDriver(screenW, screenH) {
     };
   }
 
-  return { pointer() {}, key() {} };
+  if (process.platform === 'darwin') {
+    const cg = koffi.load('/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics');
+    const CGPoint = koffi.struct('CGPoint', { x: 'double', y: 'double' });
+    const CGEventCreateMouseEvent = cg.func('void* CGEventCreateMouseEvent(void* source, uint32 mouseType, CGPoint mouseCursorPosition, uint32 mouseButton)');
+    const CGEventCreateScrollWheelEvent = cg.func('void* CGEventCreateScrollWheelEvent(void* source, uint32 units, uint32 wheelCount, int32 wheel1)');
+    const CGEventCreateKeyboardEvent = cg.func('void* CGEventCreateKeyboardEvent(void* source, uint16 virtualKey, bool keyDown)');
+    const CGEventPost = cg.func('void CGEventPost(uint32 tap, void* event)');
+    const CFRelease = cg.func('void CFRelease(void* cf)');
+
+    let leftHeld = false;
+    let rightHeld = false;
+    const MAC_KEYCODE = {
+      Enter: 36, Tab: 48, ' ': 49, Backspace: 51, Escape: 53,
+      ArrowLeft: 123, ArrowRight: 124, ArrowDown: 125, ArrowUp: 126,
+      a: 0, s: 1, d: 2, f: 3, h: 4, g: 5, z: 6, x: 7, c: 8, v: 9, b: 11, q: 12,
+      w: 13, e: 14, r: 15, y: 16, t: 17, '1': 18, '2': 19, '3': 20, '4': 21,
+      '6': 22, '5': 23, '=': 24, '9': 25, '7': 26, '-': 27, '8': 28, '0': 29,
+      ']': 30, o: 31, u: 32, '[': 33, i: 34, p: 35, l: 37, j: 38, "'": 39,
+      k: 40, ';': 41, '\\\\': 42, ',': 43, '/': 44, n: 45, m: 46, '.': 47,
+    };
+
+    return {
+      setBounds,
+      pointer(msg) {
+        const pt = {
+          x: bounds.x + Math.max(0, Math.min(1, msg.x)) * Math.max(1, bounds.w - 1),
+          y: bounds.y + Math.max(0, Math.min(1, msg.y)) * Math.max(1, bounds.h - 1),
+        };
+        if (msg.action === 'wheel' && msg.deltaY) {
+          const ev = CGEventCreateScrollWheelEvent(null, 0, 1, Math.round(-msg.deltaY / 20));
+          if (ev) { CGEventPost(0, ev); CFRelease(ev); }
+          return;
+        }
+        let type = 5; // kCGEventMouseMoved
+        let btn = 0;
+        if (msg.action === 'down') {
+          if (msg.button === 2) { type = 3; btn = 1; rightHeld = true; }
+          else if (msg.button === 1) { type = 25; btn = 2; }
+          else { type = 1; btn = 0; leftHeld = true; }
+        } else if (msg.action === 'up') {
+          if (msg.button === 2) { type = 4; btn = 1; rightHeld = false; }
+          else if (msg.button === 1) { type = 26; btn = 2; }
+          else { type = 2; btn = 0; leftHeld = false; }
+        } else if (leftHeld) {
+          type = 6; // kCGEventLeftMouseDragged
+        } else if (rightHeld) {
+          type = 7; // kCGEventRightMouseDragged
+        }
+        const ev = CGEventCreateMouseEvent(null, type, pt, btn);
+        if (ev) { CGEventPost(0, ev); CFRelease(ev); }
+      },
+      key(msg) {
+        const code = MAC_KEYCODE[msg.key] ?? MAC_KEYCODE[msg.key?.toLowerCase()];
+        if (typeof code !== 'number') return;
+        const ev = CGEventCreateKeyboardEvent(null, code, msg.action === 'down');
+        if (ev) { CGEventPost(0, ev); CFRelease(ev); }
+      },
+    };
+  }
+
+  return { setBounds, pointer() {}, key() {} };
+}
+
+// --- Native Windows API Driver via koffi (CD Tray, Rotate Screen, Lock, Monitor Power, Beep, Mute) ---
+function createWinApiDriver() {
+  if (process.platform !== 'win32') {
+    return {
+      run(command) {
+        return { ok: false, detail: \`Win32 API command "\${command}" requires a Windows host (current: \${process.platform})\` };
+      },
+    };
+  }
+
+  const user32 = koffi.load('user32.dll');
+  const winmm = koffi.load('winmm.dll');
+  const kernel32 = koffi.load('kernel32.dll');
+
+  const mciSendStringA = winmm.func('uint32 __stdcall mciSendStringA(const char* cmd, void* ret, uint32 len, void* cb)');
+  const LockWorkStation = user32.func('bool __stdcall LockWorkStation()');
+  const PostMessageA = user32.func('bool __stdcall PostMessageA(uintptr hWnd, uint32 Msg, uintptr wParam, intptr lParam)');
+  const keybd_event = user32.func('void __stdcall keybd_event(uint8 bVk, uint8 bScan, uint32 dwFlags, uintptr dwExtraInfo)');
+  const BeepWin32 = kernel32.func('bool __stdcall Beep(uint32 dwFreq, uint32 dwDuration)');
+
+  const DEVMODEA = koffi.struct('DEVMODEA', {
+    dmDeviceName: koffi.array('char', 32),
+    dmSpecVersion: 'uint16',
+    dmDriverVersion: 'uint16',
+    dmSize: 'uint16',
+    dmDriverExtra: 'uint16',
+    dmFields: 'uint32',
+    dmPositionX: 'int32',
+    dmPositionY: 'int32',
+    dmDisplayOrientation: 'uint32',
+    dmDisplayFixedOutput: 'uint32',
+    dmColor: 'int16',
+    dmDuplex: 'int16',
+    dmYResolution: 'int16',
+    dmTTOption: 'int16',
+    dmCollate: 'int16',
+    dmFormName: koffi.array('char', 32),
+    dmLogPixels: 'uint16',
+    dmBitsPerPel: 'uint32',
+    dmPelsWidth: 'uint32',
+    dmPelsHeight: 'uint32',
+    dmDisplayFlags: 'uint32',
+    dmDisplayFrequency: 'uint32',
+    dmICMMethod: 'uint32',
+    dmICMIntent: 'uint32',
+    dmMediaType: 'uint32',
+    dmDitherType: 'uint32',
+    dmReserved1: 'uint32',
+    dmReserved2: 'uint32',
+    dmPanningWidth: 'uint32',
+    dmPanningHeight: 'uint32',
+  });
+
+  const EnumDisplaySettingsA = user32.func('bool __stdcall EnumDisplaySettingsA(const char* lpszDeviceName, uint32 iModeNum, DEVMODEA* lpDevMode)');
+  const ChangeDisplaySettingsA = user32.func('int32 __stdcall ChangeDisplaySettingsA(DEVMODEA* lpDevMode, uint32 dwFlags)');
+
+  function rotateDisplay(orientation) {
+    const dm = { dmSize: koffi.sizeof(DEVMODEA) };
+    if (!EnumDisplaySettingsA(null, 0xffffffff, dm)) {
+      return { ok: false, detail: 'EnumDisplaySettingsA failed' };
+    }
+    const prev = dm.dmDisplayOrientation;
+    if ((prev + orientation) % 2 === 1) {
+      const tmp = dm.dmPelsWidth;
+      dm.dmPelsWidth = dm.dmPelsHeight;
+      dm.dmPelsHeight = tmp;
+    }
+    dm.dmDisplayOrientation = orientation;
+    dm.dmFields |= 0x00000080 | 0x00080000 | 0x00100000; // DM_DISPLAYORIENTATION | DM_PELSWIDTH | DM_PELSHEIGHT
+    const res = ChangeDisplaySettingsA(dm, 0);
+    return res === 0
+      ? { ok: true, detail: \`Rotated display to \${orientation * 90}° (\${dm.dmPelsWidth}x\${dm.dmPelsHeight})\` }
+      : { ok: false, detail: \`ChangeDisplaySettingsA returned code \${res}\` };
+  }
+
+  return {
+    run(command) {
+      if (command === 'cd:open') {
+        const rc = mciSendStringA('set cdaudio door open', null, 0, null);
+        return { ok: rc === 0, detail: rc === 0 ? 'CD/DVD tray opened (winmm.dll)' : \`mciSendStringA returned \${rc}\` };
+      }
+      if (command === 'cd:close') {
+        const rc = mciSendStringA('set cdaudio door closed', null, 0, null);
+        return { ok: rc === 0, detail: rc === 0 ? 'CD/DVD tray closed (winmm.dll)' : \`mciSendStringA returned \${rc}\` };
+      }
+      if (command === 'screen:rotate-0') return rotateDisplay(0);
+      if (command === 'screen:rotate-90') return rotateDisplay(1);
+      if (command === 'screen:rotate-180') return rotateDisplay(2);
+      if (command === 'screen:rotate-270') return rotateDisplay(3);
+      if (command === 'win:lock') {
+        const ok = LockWorkStation();
+        return { ok, detail: ok ? 'Workstation locked (LockWorkStation)' : 'LockWorkStation failed' };
+      }
+      if (command === 'win:monitor-off') {
+        const ok = PostMessageA(0xffff, 0x0112, 0xf170, 2);
+        return { ok, detail: ok ? 'Monitor sleep signal sent (SC_MONITORPOWER)' : 'PostMessageA failed' };
+      }
+      if (command === 'win:mute') {
+        keybd_event(0xad, 0, 0, 0);
+        keybd_event(0xad, 0, 0x0002, 0);
+        return { ok: true, detail: 'Toggled system audio mute (VK_VOLUME_MUTE)' };
+      }
+      if (command === 'win:beep') {
+        const ok = BeepWin32(750, 180);
+        return { ok, detail: ok ? 'Triggered kernel32 Beep(750, 180)' : 'Beep failed' };
+      }
+      return { ok: false, detail: \`Unknown command: \${command}\` };
+    },
+  };
 }`;
 
 const EMBEDDED_CLIENT_HTML = `<!doctype html>
 <html>
 <head>
   <meta charset="utf-8" />
-  <title>Node.js Direct Remote Desktop</title>
+  <title>sub — Remote Desktop Client</title>
   <style>
-    body { margin: 0; background: #020617; color: #e2e8f0; font-family: system-ui, sans-serif; display: flex; flex-direction: column; height: 100vh; }
-    header { display: flex; justify-content: space-between; align-items: center; padding: 8px 16px; background: #0f172a; border-bottom: 1px solid #1e293b; font-size: 13px; }
-    main { flex: 1; display: flex; align-items: center; justify-content: center; overflow: hidden; padding: 8px; }
-    canvas { max-width: 100%; max-height: 100%; background: #000; border: 1px solid #1e293b; cursor: crosshair; touch-action: none; }
-    button { background: #0284c7; color: #fff; border: 0; border-radius: 6px; padding: 6px 12px; cursor: pointer; font-size: 12px; }
+    body { margin: 0; background: #050507; color: #f4f4f5; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; display: flex; flex-direction: column; height: 100vh; overflow: hidden; }
+    header { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 6px 12px; background: #0b0c0f; border-bottom: 1px solid #27272a; font-size: 12px; }
+    .controls { display: flex; align-items: center; gap: 6px; }
+    main { flex: 1; display: flex; align-items: center; justify-content: center; overflow: hidden; padding: 4px; background: #000; }
+    canvas { max-width: 100%; max-height: 100%; background: #000; border: 1px solid #27272a; cursor: crosshair; touch-action: none; }
+    button, select { background: #18181b; color: #f4f4f5; border: 1px solid #3f3f46; border-radius: 5px; padding: 4px 9px; cursor: pointer; font-size: 11px; font-family: inherit; }
+    button.active { background: #22c55e; color: #050507; border-color: #4ade80; font-weight: 600; }
   </style>
 </head>
 <body>
   <header>
     <span id="status">Connecting to Node.js host...</span>
-    <div>
-      <button id="kbdBtn">Capture Keyboard: OFF</button>
+    <div class="controls">
+      <select id="monitorSel" style="display:none"></select>
+      <button id="mouseBtn" class="active">Mouse Control: ON</button>
+      <button id="kbdBtn" class="active">Keyboard: ON</button>
+      <button id="fsBtn">Fullscreen</button>
     </div>
   </header>
-  <main><canvas id="screen" width="1280" height="720"></canvas></main>
+  <main><canvas id="screen" tabindex="0" width="1280" height="720"></canvas></main>
   <script>
     const canvas = document.getElementById('screen');
     const ctx = canvas.getContext('2d');
     const statusEl = document.getElementById('status');
+    const monitorSel = document.getElementById('monitorSel');
+    const mouseBtn = document.getElementById('mouseBtn');
     const kbdBtn = document.getElementById('kbdBtn');
-    let captureKbd = false;
+    const fsBtn = document.getElementById('fsBtn');
+    let mouseEnabled = true;
+    let captureKbd = true;
     let decoding = false;
 
+    mouseBtn.onclick = () => {
+      mouseEnabled = !mouseEnabled;
+      mouseBtn.textContent = 'Mouse Control: ' + (mouseEnabled ? 'ON' : 'OFF');
+      mouseBtn.classList.toggle('active', mouseEnabled);
+      mouseBtn.blur();
+    };
     kbdBtn.onclick = () => {
       captureKbd = !captureKbd;
-      kbdBtn.textContent = 'Capture Keyboard: ' + (captureKbd ? 'ON' : 'OFF');
+      kbdBtn.textContent = 'Keyboard: ' + (captureKbd ? 'ON' : 'OFF');
+      kbdBtn.classList.toggle('active', captureKbd);
+      kbdBtn.blur();
+    };
+    fsBtn.onclick = () => {
+      if (!document.fullscreenElement) document.documentElement.requestFullscreen().catch(() => {});
+      else document.exitFullscreen().catch(() => {});
+      fsBtn.blur();
     };
 
     const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -245,7 +450,25 @@ const EMBEDDED_CLIENT_HTML = `<!doctype html>
     ws.onopen = () => { statusEl.textContent = 'Connected (Node.js -> Remote Browser)'; };
     ws.onclose = () => { statusEl.textContent = 'Disconnected'; };
 
+    monitorSel.onchange = () => {
+      if (ws.readyState === 1) ws.send(JSON.stringify({ type: 'monitor:select', index: Number(monitorSel.value) }));
+      monitorSel.blur();
+    };
+
     ws.onmessage = async (ev) => {
+      if (typeof ev.data === 'string') {
+        try {
+          const msg = JSON.parse(ev.data);
+          if (Array.isArray(msg.monitors) && msg.monitors.length > 0) {
+            monitorSel.style.display = 'inline-block';
+            monitorSel.innerHTML = msg.monitors.map((m) =>
+              '<option value="' + m.index + '"' + (m.index === msg.activeMonitorIndex ? ' selected' : '') + '>' +
+              (m.name || 'Display ' + (m.index + 1)) + ' (' + m.width + 'x' + m.height + ')</option>'
+            ).join('');
+          }
+        } catch {}
+        return;
+      }
       if (!(ev.data instanceof ArrayBuffer) || ev.data.byteLength <= 13 || decoding) return;
       const view = new DataView(ev.data);
       const w = view.getUint32(1, false);
@@ -262,8 +485,8 @@ const EMBEDDED_CLIENT_HTML = `<!doctype html>
 
     let lastMove = 0;
     function sendPointer(action, e) {
-      if (ws.readyState !== 1) return;
-      if (action === 'move' && performance.now() - lastMove < 32) return;
+      if (!mouseEnabled || ws.readyState !== 1) return;
+      if (action === 'move' && performance.now() - lastMove < 16) return;
       lastMove = performance.now();
       const r = canvas.getBoundingClientRect();
       ws.send(JSON.stringify({
@@ -277,21 +500,21 @@ const EMBEDDED_CLIENT_HTML = `<!doctype html>
     }
 
     canvas.onpointermove = (e) => sendPointer('move', e);
-    canvas.onpointerdown = (e) => { canvas.setPointerCapture(e.pointerId); sendPointer('down', e); };
+    canvas.onpointerdown = (e) => { canvas.focus(); canvas.setPointerCapture(e.pointerId); sendPointer('down', e); };
     canvas.onpointerup = (e) => sendPointer('up', e);
-    canvas.onwheel = (e) => sendPointer('wheel', e);
+    canvas.onwheel = (e) => { e.preventDefault(); sendPointer('wheel', e); };
     canvas.oncontextmenu = (e) => e.preventDefault();
 
     window.addEventListener('keydown', (e) => {
       if (!captureKbd || ws.readyState !== 1) return;
       e.preventDefault();
-      ws.send(JSON.stringify({ type: 'input:key', action: 'down', key: e.key, code: e.code }));
-    });
+      ws.send(JSON.stringify({ type: 'input:key', action: 'down', key: e.key, code: e.code, ctrlKey: e.ctrlKey, shiftKey: e.shiftKey, altKey: e.altKey, metaKey: e.metaKey }));
+    }, true);
     window.addEventListener('keyup', (e) => {
       if (!captureKbd || ws.readyState !== 1) return;
       e.preventDefault();
-      ws.send(JSON.stringify({ type: 'input:key', action: 'up', key: e.key, code: e.code }));
-    });
+      ws.send(JSON.stringify({ type: 'input:key', action: 'up', key: e.key, code: e.code, ctrlKey: e.ctrlKey, shiftKey: e.shiftKey, altKey: e.altKey, metaKey: e.metaKey }));
+    }, true);
   </script>
 </body>
 </html>`;
@@ -300,7 +523,7 @@ export const AGENT_TEMPLATES: AgentStackTemplate[] = [
   {
     id: 'direct-screenshots-koffi',
     title: 'Direct Node -> Browser (node-screenshots + koffi)',
-    subtitle: 'Single Node.js server: serves Remote Browser UI + streams OS screen + executes mouse & keyboard (No Host Browser, No C#, No FFmpeg)',
+    subtitle: 'Single Node.js server: serves Remote Browser UI + streams OS screen + executes mouse & keyboard directly',
     installCmd: 'npm install ws node-screenshots koffi',
     runCmd: 'node desktop-host.mjs',
     filename: 'desktop-host.mjs',
@@ -308,12 +531,12 @@ export const AGENT_TEMPLATES: AgentStackTemplate[] = [
     notes: [
       'Run this single file on the host PC — no Host browser tab needed.',
       'Open http://<host-ip>:PORT from any Remote Browser on your LAN/VPN.',
-      'Supports direct ws:// connecting from NodeDesk Live Studio as well as its built-in viewer HTML.',
+      'Supports direct ws:// connecting from sub Live Studio as well as its built-in viewer HTML.',
     ],
-    generateCode: ({ port, pin, fps }) => `// Direct Node.js -> Remote Browser Host Server (Zero C#, Zero FFmpeg, Zero Host Browser)
+    generateCode: ({ port, pin, fps }) => `// Direct Node.js -> Remote Browser Host Server (Native N-API + FFI)
 // 1. npm install ws node-screenshots koffi
 // 2. node desktop-host.mjs
-// 3. Open http://<HOST_IP>:${port} in any Remote Browser (or connect from NodeDesk Live Studio)
+// 3. Open http://<HOST_IP>:${port} in any Remote Browser (or connect from sub Live Studio)
 import http from 'node:http';
 import { WebSocketServer, WebSocket } from 'ws';
 import { Monitor } from 'node-screenshots';
@@ -336,9 +559,22 @@ function encodeFramePacket(width, height, seq, jpegBuffer) {
   return Buffer.concat([header, jpegBuffer]);
 }
 
-const monitor = Monitor.all()[0];
-if (!monitor) throw new Error('No display monitor detected');
-const input = createInputDriver(monitor.width(), monitor.height());
+const monitors = Monitor.all();
+if (monitors.length === 0) throw new Error('No display monitor detected');
+let activeIdx = Math.max(0, monitors.findIndex((m) => m.isPrimary()));
+const monitorMeta = monitors.map((m, index) => ({
+  index,
+  name: m.name() || \`Display \${index + 1}\`,
+  width: m.width(),
+  height: m.height(),
+  x: m.x(),
+  y: m.y(),
+  isPrimary: m.isPrimary(),
+}));
+
+const activeMonitor = () => monitors[activeIdx] ?? monitors[0];
+const input = createInputDriver(activeMonitor().width(), activeMonitor().height(), activeMonitor().x(), activeMonitor().y());
+const winApi = createWinApiDriver();
 
 const server = http.createServer((req, res) => {
   res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
@@ -347,6 +583,25 @@ const server = http.createServer((req, res) => {
 
 const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 16 * 1024 * 1024 });
 let seq = 0;
+
+function broadcastMonitorState() {
+  const payload = JSON.stringify({
+    type: 'session:state',
+    sessionId: 'direct-host',
+    hostConnected: true,
+    viewerCount: wss.clients.size,
+    hostLabel: \`Direct Node.js (\${process.platform})\`,
+    hostKind: 'nodejs-native',
+    remoteControlCapable: true,
+    monitors: monitorMeta,
+    activeMonitorIndex: activeIdx,
+    framesRelayed: seq,
+    bytesRelayed: 0,
+  });
+  for (const c of wss.clients) {
+    if (c.readyState === WebSocket.OPEN) c.send(payload);
+  }
+}
 
 wss.on('connection', (ws) => {
   console.log('Remote browser connected');
@@ -360,6 +615,8 @@ wss.on('connection', (ws) => {
     hostLabel: \`Direct Node.js (\${process.platform})\`,
     hostKind: 'nodejs-native',
     remoteControlCapable: true,
+    monitors: monitorMeta,
+    activeMonitorIndex: activeIdx,
   }));
 
   ws.on('message', (raw, isBinary) => {
@@ -370,15 +627,29 @@ wss.on('connection', (ws) => {
       return;
     }
     if (PIN && msg.pin && msg.pin !== PIN) return;
+    if (msg.type === 'monitor:select' && monitors[msg.index]) {
+      activeIdx = msg.index;
+      const m = activeMonitor();
+      input.setBounds(m.x(), m.y(), m.width(), m.height());
+      broadcastMonitorState();
+      return;
+    }
+    if (msg.type === 'host:command') {
+      const result = winApi.run(msg.command);
+      ws.send(JSON.stringify({ type: 'host:command-result', command: msg.command, ...result }));
+      return;
+    }
     if (msg.type === 'input:pointer') input.pointer(msg);
     if (msg.type === 'input:key') input.key(msg);
   });
 });
 
+let capturing = false;
 setInterval(async () => {
-  if (wss.clients.size === 0) return;
+  if (capturing || wss.clients.size === 0) return;
+  capturing = true;
   try {
-    const image = await monitor.captureImage();
+    const image = await activeMonitor().captureImage();
     const jpeg = await image.toJpeg();
     const packet = encodeFramePacket(image.width, image.height, ++seq, jpeg);
     for (const client of wss.clients) {
@@ -388,6 +659,8 @@ setInterval(async () => {
     }
   } catch (err) {
     console.error('Capture error:', err.message);
+  } finally {
+    capturing = false;
   }
 }, Math.max(16, Math.round(1000 / TARGET_FPS)));
 
@@ -406,7 +679,7 @@ server.listen(PORT, '0.0.0.0', () => {
     platforms: 'Windows (x64 / arm64)',
     notes: [
       'Pure JavaScript calling Win32 gdi32.dll (BitBlt) and user32.dll (SetCursorPos, mouse_event, keybd_event).',
-      'Direct replacement for C# Graphics.CopyFromScreen + P/Invoke without needing .NET or FFmpeg.',
+      'Zero external native toolchains required—calls system DLLs directly via koffi FFI.',
       'Serves the Client JS viewer directly on the configured port.',
     ],
     generateCode: ({ port, fps }) => `// Direct Node.js -> Remote Browser (Pure koffi Win32 GDI + User32)
@@ -445,6 +718,7 @@ const screenH = GetSystemMetrics(1);
 
 ${SHARED_KOFFI_INPUT_DRIVER}
 const input = createInputDriver(screenW, screenH);
+const winApi = createWinApiDriver();
 
 function grabBGRA() {
   const hdcScreen = GetDC(null);
@@ -479,6 +753,11 @@ wss.on('connection', (ws) => {
     if (isBinary) return;
     const msg = JSON.parse(raw.toString('utf8'));
     if (msg.type === 'ping') ws.send(JSON.stringify({ type: 'pong', ts: msg.ts, serverTs: Date.now() }));
+    if (msg.type === 'host:command') {
+      const result = winApi.run(msg.command);
+      ws.send(JSON.stringify({ type: 'host:command-result', command: msg.command, ...result }));
+      return;
+    }
     if (msg.type === 'input:pointer') input.pointer(msg);
     if (msg.type === 'input:key') input.key(msg);
   });
@@ -641,32 +920,71 @@ function encodeFramePacket(width, height, seq, jpegBuffer) {
   return Buffer.concat([header, jpegBuffer]);
 }
 
-const monitor = Monitor.all()[0];
-if (!monitor) throw new Error('No display monitor found');
-const input = createInputDriver(monitor.width(), monitor.height());
+const monitors = Monitor.all();
+if (monitors.length === 0) throw new Error('No display monitor found');
+let activeIdx = Math.max(0, monitors.findIndex((m) => m.isPrimary()));
+const monitorMeta = monitors.map((m, index) => ({
+  index,
+  name: m.name() || \`Display \${index + 1}\`,
+  width: m.width(),
+  height: m.height(),
+  x: m.x(),
+  y: m.y(),
+  isPrimary: m.isPrimary(),
+}));
+
+const activeMonitor = () => monitors[activeIdx] ?? monitors[0];
+const input = createInputDriver(activeMonitor().width(), activeMonitor().height(), activeMonitor().x(), activeMonitor().y());
+const winApi = createWinApiDriver();
 
 function connectToBridge() {
   const ws = new WebSocket(WS_URL);
   let seq = 0;
   let timer = null;
+  let capturing = false;
 
   ws.on('open', () => {
     console.log(\`Connected outbound to Bridge \${WS_URL} (session: \${SESSION_ID})\`);
     ws.send(JSON.stringify({
       type: 'session:join', sessionId: SESSION_ID, role: 'host', pin: PIN,
       hostLabel: \`Node.js Native (\${process.platform})\`, hostKind: 'nodejs-native', remoteControlCapable: true,
+      monitors: monitorMeta, activeMonitorIndex: activeIdx,
     }));
     timer = setInterval(async () => {
-      if (ws.readyState !== WebSocket.OPEN || ws.bufferedAmount > 1_500_000) return;
-      const image = await monitor.captureImage();
-      const jpeg = await image.toJpeg();
-      ws.send(encodeFramePacket(image.width, image.height, ++seq, jpeg), { binary: true });
+      if (capturing || ws.readyState !== WebSocket.OPEN || ws.bufferedAmount > 1_500_000) return;
+      capturing = true;
+      try {
+        const image = await activeMonitor().captureImage();
+        const jpeg = await image.toJpeg();
+        ws.send(encodeFramePacket(image.width, image.height, ++seq, jpeg), { binary: true });
+      } catch (err) {
+        console.error('Capture error:', err.message);
+      } finally {
+        capturing = false;
+      }
     }, Math.max(16, Math.round(1000 / TARGET_FPS)));
   });
 
   ws.on('message', (data, isBinary) => {
     if (isBinary) return;
     const msg = JSON.parse(data.toString('utf8'));
+    if (msg.type === 'monitor:select' && monitors[msg.index]) {
+      activeIdx = msg.index;
+      const m = activeMonitor();
+      input.setBounds(m.x(), m.y(), m.width(), m.height());
+      ws.send(JSON.stringify({
+        type: 'session:capabilities',
+        remoteControlCapable: true,
+        monitors: monitorMeta,
+        activeMonitorIndex: activeIdx,
+      }));
+      return;
+    }
+    if (msg.type === 'host:command') {
+      const result = winApi.run(msg.command);
+      ws.send(JSON.stringify({ type: 'host:command-result', command: msg.command, ...result }));
+      return;
+    }
     if (msg.type === 'input:pointer') input.pointer(msg);
     if (msg.type === 'input:key') input.key(msg);
   });
@@ -771,9 +1089,19 @@ wss.on('connection', (ws) => {
 
     if (!currentRoom) return;
 
-    // Route remote mouse/keyboard events from Viewer -> Host
-    if ((msg.type === 'input:pointer' || msg.type === 'input:key') && role === 'viewer') {
+    // Route remote mouse/keyboard/monitor/Win32 command events from Viewer -> Host
+    if (
+      (msg.type === 'input:pointer' ||
+        msg.type === 'input:key' ||
+        msg.type === 'monitor:select' ||
+        msg.type === 'host:command') &&
+      role === 'viewer'
+    ) {
       return sendJson(currentRoom.host, { ...msg, viewerId: peerId });
+    }
+    if (msg.type === 'host:command-result' && role === 'host') {
+      for (const viewer of currentRoom.viewers.values()) sendJson(viewer, msg);
+      return;
     }
 
     // Route WebRTC signaling (SDP Offer/Answer + ICE Candidates) for P2P NAT hole punching

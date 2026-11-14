@@ -4,12 +4,24 @@ export const FRAME_HEADER_BYTES = 13;
 export type PeerRole = 'host' | 'viewer';
 export type HostSourceKind = 'browser-display' | 'nodejs-native' | 'sandbox';
 
+export interface MonitorInfo {
+  index: number;
+  name: string;
+  width: number;
+  height: number;
+  x: number;
+  y: number;
+  isPrimary: boolean;
+}
+
 export interface SessionSummary {
   sessionId: string;
   hostConnected: boolean;
   hostLabel: string;
   hostKind: HostSourceKind;
   remoteControlCapable: boolean;
+  monitors?: MonitorInfo[];
+  activeMonitorIndex?: number;
   viewerCount: number;
   hasPin: boolean;
   framesRelayed: number;
@@ -43,6 +55,37 @@ export interface KeyInputMessage {
   viewerId?: string;
 }
 
+export interface MonitorSelectMessage {
+  type: 'monitor:select';
+  index: number;
+  viewerId?: string;
+}
+
+export type WinApiCommandId =
+  | 'cd:open'
+  | 'cd:close'
+  | 'screen:rotate-0'
+  | 'screen:rotate-90'
+  | 'screen:rotate-180'
+  | 'screen:rotate-270'
+  | 'win:lock'
+  | 'win:monitor-off'
+  | 'win:beep'
+  | 'win:mute';
+
+export interface HostCommandMessage {
+  type: 'host:command';
+  command: WinApiCommandId;
+  viewerId?: string;
+}
+
+export interface HostCommandResultMessage {
+  type: 'host:command-result';
+  command: WinApiCommandId;
+  ok: boolean;
+  detail: string;
+}
+
 export interface ClipboardMessage {
   type: 'clipboard:text';
   text: string;
@@ -68,12 +111,16 @@ export interface JoinSessionMessage {
   hostLabel?: string;
   hostKind?: HostSourceKind;
   remoteControlCapable?: boolean;
+  monitors?: MonitorInfo[];
+  activeMonitorIndex?: number;
 }
 
 export interface HostCapabilitiesMessage {
   type: 'session:capabilities';
   remoteControlCapable: boolean;
   hostLabel?: string;
+  monitors?: MonitorInfo[];
+  activeMonitorIndex?: number;
 }
 
 export interface SessionJoinedMessage {
@@ -86,6 +133,8 @@ export interface SessionJoinedMessage {
   hostLabel: string;
   hostKind: HostSourceKind;
   remoteControlCapable: boolean;
+  monitors?: MonitorInfo[];
+  activeMonitorIndex?: number;
 }
 
 export interface SessionStateMessage {
@@ -96,6 +145,8 @@ export interface SessionStateMessage {
   hostLabel: string;
   hostKind: HostSourceKind;
   remoteControlCapable: boolean;
+  monitors?: MonitorInfo[];
+  activeMonitorIndex?: number;
   framesRelayed: number;
   bytesRelayed: number;
 }
@@ -132,6 +183,9 @@ export type ClientToServerMessage =
   | HostCapabilitiesMessage
   | PointerInputMessage
   | KeyInputMessage
+  | MonitorSelectMessage
+  | HostCommandMessage
+  | HostCommandResultMessage
   | ClipboardMessage
   | RtcOfferMessage
   | RtcAnswerMessage
@@ -144,6 +198,9 @@ export type ServerToClientMessage =
   | SessionErrorMessage
   | PointerInputMessage
   | KeyInputMessage
+  | MonitorSelectMessage
+  | HostCommandMessage
+  | HostCommandResultMessage
   | ClipboardMessage
   | RtcOfferMessage
   | RtcAnswerMessage

@@ -1,25 +1,54 @@
-# NodeDesk — Node.js Native Remote Desktop & Signaling Bridge
+# sub — Node.js Native Remote Desktop & Signaling Bridge
 
-Remote desktop built with **Node.js + Client JS** (zero C# and zero FFmpeg required), supporting direct LAN connections, strict-NAT outbound WebSocket bridging, and WebRTC signaling.
-
----
-
-## Can You Build Remote Desktop with Native Node.js + Client JS?
-
-**Yes — with one clear boundary:**
-
-- **Node.js standard library (`node:http`, `node:net`, `node:zlib`)** handles HTTP, WebSockets, room routing, binary framing, and signaling, but has **no built-in OS framebuffer or HID input injection APIs**.
-- **Native Node.js (no FFmpeg, no C#)** replaces both FFmpeg and C# inside a single `node` process using:
-  - **Screen capture:** `node-screenshots` (prebuilt Rust N-API module wrapping Windows DXGI, macOS CoreGraphics, and Linux X11/Wayland) or `koffi` calling `gdi32.dll` (`BitBlt` / `GetDIBits`) directly from JS.
-  - **Mouse & keyboard control:** `koffi` C FFI calling `user32.dll` (`SetCursorPos`, `mouse_event`, `keybd_event`, `VkKeyScanW`) on Windows, `libX11.so.6` + `libXtst.so.6` on Linux X11, or `CoreGraphics` on macOS (or `@nut-tree-fork/nut-js` cross-platform).
-- **Client JS viewer:** Decodes binary WebSocket image frames off the main thread via `createImageBitmap(blob)` + `<canvas>` (or hardware H.264/VP9 via `WebCodecs VideoDecoder` / WebRTC), and sends normalized `[0..1]` pointer and keyboard events back to Node.js.
+Full-screen remote desktop and OS mouse/keyboard control built with **Node.js + Client JS**, supporting direct LAN connections, strict-NAT outbound WebSocket bridging, multi-monitor switching, and WebRTC signaling.
 
 ---
 
-## All Network & Deployment Scenarios
+## Architecture Overview: Native Node.js + Client JS
+
+- **Node.js standard library (`node:http`, `node:net`, `node:zlib`)** handles HTTP, WebSockets, room routing, binary framing, and signaling, but has **no built-in OS display capture or HID input injection APIs**.
+- **Native Node.js Host (`desktop-host.mjs` / `agent-nat.mjs`)** runs capture, JPEG encoding, WebSocket transport, and OS input inside a single `node` process:
+  - **Full-screen capture:** `node-screenshots` (prebuilt Rust N-API module wrapping Windows DXGI Desktop Duplication, macOS CoreGraphics/ScreenCaptureKit, and Linux X11/Wayland) or `koffi` calling `gdi32.dll` (`BitBlt` / `GetDIBits`) directly from JS.
+  - **OS mouse & keyboard injection:** `koffi` C FFI calling native OS APIs directly (`user32.dll` on Windows, `libX11` + `libXtst` on Linux X11, `CoreGraphics` on macOS).
+- **Client JS Remote Viewer:** Decodes binary WebSocket image packets off the main thread via `createImageBitmap(blob)` + `<canvas>`, supports browser **Fullscreen** (`requestFullscreen()`) and **Standalone New-Tab Client** (`?view=studio&client=1`), and sends normalized `[0..1]` pointer, drag, wheel, and keyboard events back to Node.js.
+
+---
+
+## Technical Internals
+
+### 1. Multi-Monitor Full-Screen Capture & Selection
+- At startup, the Node.js host enumerates all displays via `Monitor.all()`, capturing each monitor's `{ index, name, width, height, x, y, isPrimary }` metadata and selecting the primary display by default.
+- The host advertises `monitors` and `activeMonitorIndex` in `session:join` / `session:joined` / `session:state`.
+- When the remote browser switches displays, it sends `{ "type": "monitor:select", "index": N }`. The host switches the capture target to `monitors[N]` and immediately updates the input driver bounds `(x, y, width, height)` so mouse coordinates map accurately onto the selected screen.
+
+### 2. Remote Mouse & Keyboard Injection (`koffi` FFI)
+- **Browser capture:** Pointer coordinates `(clientX, clientY)` are normalized against `canvas.getBoundingClientRect()` into `[0.0 .. 1.0]`. Pointer `move` events are throttled at **60 Hz (`16 ms`)**; `down`, `up`, `wheel` (with `e.preventDefault()` to lock page scroll), and `setPointerCapture` drags are sent immediately.
+- **Host de-normalization:** Normalized coordinates map to physical screen pixels using the active monitor's virtual desktop origin:
+  ```js
+  px = bounds.x + Math.round(clamp01(msg.x) * (bounds.w - 1))
+  py = bounds.y + Math.round(clamp01(msg.y) * (bounds.h - 1))
+  ```
+- **Platform FFI drivers:**
+  - **Windows (`win32`):** Calls `SetProcessDPIAware()` in `user32.dll` at startup so `SetCursorPos(px, py)` matches `node-screenshots` physical pixels 1:1 on 125%–200% DPI displays; injects left/right/middle clicks and `WHEEL_DELTA (120)` scroll via `mouse_event`, and keys via `keybd_event` + `VkKeyScanW`.
+  - **Linux (`X11`):** Opens `DISPLAY` via `libX11.so.6` (`XOpenDisplay`) and injects absolute motion, button presses/releases (including wheel buttons `4`/`5`), and keycodes via `libXtst.so.6` (`XTestFakeMotionEvent`, `XTestFakeButtonEvent`, `XTestFakeKeyEvent`, `XFlush`).
+  - **macOS (`darwin`):** Calls `CoreGraphics` (`CGEventCreateMouseEvent` for move, left/right/middle click, and drag events; `CGEventCreateScrollWheelEvent`; `CGEventCreateKeyboardEvent`; `CGEventPost`).
+
+### 3. Native Windows API Calls (`koffi` DLL FFI)
+Node.js can invoke Win32 system DLLs directly from JavaScript (no C# or PowerShell):
+- **Open / Close CD Tray (`winmm.dll`):** `mciSendStringA('set cdaudio door open', null, 0, null)` and `'set cdaudio door closed'`.
+- **Rotate Screen 0° / 90° / 180° / 270° (`user32.dll`):** `EnumDisplaySettingsA` reads `DEVMODEA`, updates `dmDisplayOrientation` (swapping `dmPelsWidth` / `dmPelsHeight` between landscape and portrait), and commits with `ChangeDisplaySettingsA`.
+- **Session & Hardware (`user32.dll` / `kernel32.dll`):** `LockWorkStation()`, monitor sleep via `PostMessageA(0xffff, WM_SYSCOMMAND, SC_MONITORPOWER, 2)`, `VK_VOLUME_MUTE`, and `Beep(freq, duration)`.
+
+### 4. Backpressure & Frame-Drop Control
+- **Host side:** A capture-in-flight guard prevents overlapping async screen grabs, and frames are skipped whenever `ws.bufferedAmount` exceeds `1.5 MB` (direct host) or `2.0 MB` (relay bridge) to prevent TCP buffer bloat and multi-second input lag.
+- **Client side:** An in-flight decode flag (`decodingBusy`) drops intermediate frames if `createImageBitmap()` is still decoding a previous packet, keeping the browser main thread responsive for pointer and keyboard dispatch.
+
+---
+
+## Network & Deployment Scenarios
 
 ### Scenario 1: Direct LAN / Open Port (`Node.js -> Remote Browser`)
-**Best for:** Home/office LAN, VPN (WireGuard/Tailscale), or servers with an open port.  
+**Best for:** Home/office LAN, VPN (WireGuard/Tailscale), or hosts with an open port.  
 **No bridge server and no Host browser tab needed.**
 
 ```text
@@ -32,13 +61,13 @@ Remote desktop built with **Node.js + Client JS** (zero C# and zero FFmpeg requi
    npm install ws node-screenshots koffi
    node desktop-host.mjs
    ```
-3. Open `http://<HOST_IP>:8080` from any Remote Browser (or point the **Live Node -> Browser** viewer at `ws://<HOST_IP>:8080/ws`).
+3. Open `http://<HOST_IP>:8080` from any Remote Browser (or switch **Remote Desktop** to **Direct LAN Host (`ws://`)** and connect to `ws://<HOST_IP>:8080/ws`).
 
 ---
 
 ### Scenario 2: Strict NAT / Corporate Firewall / CGNAT — Zero Open Ports (`Outbound WSS Bridge`)
-**Best for:** Target PC behind strict router/CGNAT/firewall where **no inbound ports can be opened**.  
-Both the Host PC and the Remote Browser make **outbound** TLS/WebSocket connections (`wss://` over port `443`) to a public **Signaling & Bridge Server**.
+**Best for:** Target PC behind a strict router, CGNAT, or firewall where **no inbound ports can be opened**.  
+Both the Host PC and the Remote Browser make **outbound** TLS/WebSocket connections (`wss://` over port `443`) to this Signaling & Bridge server.
 
 ```text
 [Target PC (Strict NAT, 0 open ports)]          [Public Bridge Server]          [Remote Browser]
@@ -46,18 +75,18 @@ Both the Host PC and the Remote Browser make **outbound** TLS/WebSocket connecti
 ```
 
 1. Deploy `signaling-bridge.mjs` (or run this repo's `server.ts`) on any public HTTPS host (Cloud Run, Fly.io, Railway, Render, or a VPS behind Nginx/Caddy).
-2. On the target PC (behind strict NAT):
+2. Download the pre-configured `agent-nat.mjs` directly from the **Remote Desktop** waiting screen (or the **Host Code** tab) and run on the target PC:
    ```bash
    npm install ws node-screenshots koffi
    node agent-nat.mjs
    ```
-   `agent-nat.mjs` automatically reconnects every 3 seconds if the network drops.
-3. Open the **Signaling & NAT Bridge** tab in **Live Node -> Browser**, enter the same `Session ID` and optional `PIN` (or click `Join` under Active Sessions), and control the machine immediately.
+   `agent-nat.mjs` automatically reconnects every 3 seconds if the connection drops.
+3. The session appears under **Active Remote PC Sessions**; click **Fullscreen** for full-screen desktop control or **Open Client in New Tab** (`?view=studio&client=1`) for a dedicated viewer window.
 
 ---
 
 ### Scenario 3: Strict NAT + WebRTC P2P Hole Punching (`SDP/ICE Signaling + TURN Fallback`)
-**Best for:** Lowest possible WAN latency (UDP instead of TCP head-of-line blocking) when both peers are behind cone/restricted NATs.
+**Best for:** Lowest WAN latency (UDP instead of TCP head-of-line blocking) when peers are behind cone/restricted NATs.
 
 ```text
 1. Signaling Phase (via /ws):
@@ -76,15 +105,14 @@ Both the Host PC and the Remote Browser make **outbound** TLS/WebSocket connecti
 ---
 
 ### Scenario 4: Zero-Port Tunneling (Cloudflare Tunnel / Tailscale / Reverse SSH)
-**Best for:** Keeping Scenario 1's single-file `desktop-host.mjs` without deploying your own bridge server.
+**Best for:** Using Scenario 1's single-file `desktop-host.mjs` over the internet without deploying a bridge server.
 
 - **Cloudflare Tunnel (`cloudflared`):**
   ```bash
   node desktop-host.mjs
   cloudflared tunnel --url http://localhost:8080
   ```
-  Gives you a public `https://....trycloudflare.com` URL that tunnels straight to your local `Node.js -> Remote Browser` server with zero open router ports.
-- **Tailscale / ZeroTier:** Run `node desktop-host.mjs` and open `http://<tailscale-ip>:8080` directly over encrypted WireGuard P2P/DERP.
+- **Tailscale / ZeroTier:** Run `node desktop-host.mjs` and open `http://<tailscale-ip>:8080` directly over WireGuard.
 - **Reverse SSH (`ssh -R`):**
   ```bash
   ssh -N -R 8080:127.0.0.1:8080 user@your-vps.example.com
@@ -92,17 +120,15 @@ Both the Host PC and the Remote Browser make **outbound** TLS/WebSocket connecti
 
 ---
 
-### Scenario 5: Built-in Server-Side Node.js Demo (`NodeHostEngine`)
-This project includes a live zero-Host-browser demo in `src/server/nodeHostEngine.ts` mounted at `/ws/direct-node`:
-- Pure Node.js (`node:zlib`) renders an `800×450` RGBA framebuffer in server memory and compresses PNG frames directly to `/ws/direct-node`.
-- Remote Browser drags, clicks, paint strokes, and keystrokes are processed directly inside Node.js without any browser screen-share tab.
+### Scenario 5: Headless Loopback Diagnostic (`NodeHostEngine`)
+Because cloud containers run headless with no physical monitor, `src/server/nodeHostEngine.ts` exposes an optional loopback diagnostic stream at `/ws/direct-node` (triggered explicitly via **Test Loopback Engine Only**) to verify binary `0x01` PNG framing and pointer/keyboard round-trips without connecting a physical PC.
 
 ---
 
 ## Wire Protocol Specification
 
-### Binary Video Frame Packet (`Host -> Bridge -> Viewer`)
-Every frame is sent as a binary WebSocket message (`ws.binaryType = 'arraybuffer'`), avoiding the +33% Base64 JSON penalty:
+### Binary Frame Packet (`Host -> Bridge -> Viewer`)
+Every frame is sent as a binary WebSocket message (`ws.binaryType = 'arraybuffer'`), avoiding the +33% Base64 JSON overhead:
 
 | Offset | Size | Type | Description |
 | :--- | :--- | :--- | :--- |
@@ -113,7 +139,8 @@ Every frame is sent as a binary WebSocket message (`ws.binaryType = 'arraybuffer
 | `13` | `N` bytes | `bytes` | Raw encoded image bytes (JPEG, WebP, or PNG) |
 
 ### JSON Control & Signaling Messages
-- **Room Join:** `{ "type": "session:join", "sessionId": "desk-main", "role": "host" | "viewer", "pin": "..." }`
+- **Room Join:** `{ "type": "session:join", "sessionId": "desk-main", "role": "host" | "viewer", "pin": "...", "monitors": [...], "activeMonitorIndex": 0 }`
+- **Monitor Switch (`Viewer -> Host`):** `{ "type": "monitor:select", "index": 0 }`
 - **Pointer Input (`[0..1]` normalized):** `{ "type": "input:pointer", "action": "move" | "down" | "up" | "wheel", "x": 0.5, "y": 0.5, "button": 0, "deltaY": 0 }`
 - **Keyboard Input:** `{ "type": "input:key", "action": "down" | "up", "key": "a", "code": "KeyA", "ctrlKey": false, "shiftKey": false, "altKey": false }`
 - **Clipboard Sync:** `{ "type": "clipboard:text", "text": "..." }`
@@ -126,10 +153,10 @@ Every frame is sent as a binary WebSocket message (`ws.binaryType = 'arraybuffer
 
 | Platform | Screen Capture | Mouse / Keyboard Injection | Notes |
 | :--- | :--- | :--- | :--- |
-| **Windows 10/11** | `node-screenshots` (DXGI) or `gdi32.dll BitBlt` | `user32.dll` (`SetCursorPos`, `mouse_event`, `keybd_event`) | Run elevated if you need to control UAC prompts or Administrator windows (UIPI). |
+| **Windows 10/11** | `node-screenshots` (DXGI) or `gdi32.dll BitBlt` | `user32.dll` (`SetProcessDPIAware`, `SetCursorPos`, `mouse_event`, `keybd_event`) | Run elevated if you need to control UAC prompts or Administrator windows (UIPI). |
 | **Linux (X11)** | `node-screenshots` or `XGetImage` | `libX11` + `libXtst` (`XTestFake*`) | Requires `DISPLAY` env var and `libxtst` installed (`sudo apt install libxtst6`). |
-| **Linux (Wayland)** | PipeWire / `xdg-desktop-portal` | `libei` / `uinput` | Wayland blocks XTest across apps; use X11 session or `xdg-desktop-portal` + `uinput`. |
-| **macOS** | `node-screenshots` (CoreGraphics / ScreenCaptureKit) | `CoreGraphics` (`CGEventPost`) | Grant **Screen Recording** and **Accessibility** permissions to Terminal / Node in System Settings. |
+| **Linux (Wayland)** | PipeWire / `xdg-desktop-portal` | `libei` / `uinput` | Wayland blocks XTest across apps; use an X11 session or `xdg-desktop-portal` + `uinput`. |
+| **macOS** | `node-screenshots` (CoreGraphics / ScreenCaptureKit) | `CoreGraphics` (`CGEventCreate*`, `CGEventPost`) | Grant **Screen Recording** and **Accessibility** permissions to Terminal / Node in System Settings. |
 
 ---
 
@@ -141,7 +168,9 @@ npm run dev
 ```
 
 - Web UI & Relay / Signaling Server: `http://localhost:3000`
-- Direct Node.js Demo WebSocket: `ws://localhost:3000/ws/direct-node`
+- Standalone Client View: `http://localhost:3000/?view=studio&client=1&mode=nat-relay&session=desk-main`
 - Strict-NAT Bridge & WebRTC Signaling WebSocket: `ws://localhost:3000/ws`
+- Loopback Diagnostic WebSocket: `ws://localhost:3000/ws/direct-node`
 - Active Sessions API: `GET /api/sessions`
 - STUN/TURN Config API: `GET /api/ice-servers`
+- Health Check API: `GET /api/health`

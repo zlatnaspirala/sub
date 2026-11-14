@@ -8,6 +8,7 @@ import type { RawData } from 'ws';
 import type {
   ClientToServerMessage,
   HostSourceKind,
+  MonitorInfo,
   PeerRole,
   ServerToClientMessage,
   SessionSummary,
@@ -32,6 +33,8 @@ interface RoomState {
   hostLabel: string;
   hostKind: HostSourceKind;
   remoteControlCapable: boolean;
+  monitors: MonitorInfo[];
+  activeMonitorIndex: number;
   viewers: Map<string, ClientSocketMeta>;
   framesRelayed: number;
   bytesRelayed: number;
@@ -58,6 +61,8 @@ function broadcastRoomState(room: RoomState): void {
     hostLabel: room.hostLabel,
     hostKind: room.hostKind,
     remoteControlCapable: room.remoteControlCapable,
+    monitors: room.monitors,
+    activeMonitorIndex: room.activeMonitorIndex,
     framesRelayed: room.framesRelayed,
     bytesRelayed: room.bytesRelayed,
   };
@@ -121,6 +126,8 @@ async function startServer(): Promise<void> {
         hostLabel: room.hostLabel,
         hostKind: room.hostKind,
         remoteControlCapable: room.remoteControlCapable,
+        monitors: room.monitors,
+        activeMonitorIndex: room.activeMonitorIndex,
         viewerCount: room.viewers.size,
         hasPin: room.pin.length > 0,
         framesRelayed: room.framesRelayed,
@@ -305,6 +312,8 @@ async function startServer(): Promise<void> {
             hostLabel: msg.hostLabel?.trim() || 'Desktop Host',
             hostKind: msg.hostKind ?? 'browser-display',
             remoteControlCapable: Boolean(msg.remoteControlCapable),
+            monitors: Array.isArray(msg.monitors) ? msg.monitors : [],
+            activeMonitorIndex: typeof msg.activeMonitorIndex === 'number' ? msg.activeMonitorIndex : 0,
             viewers: new Map(),
             framesRelayed: 0,
             bytesRelayed: 0,
@@ -331,6 +340,12 @@ async function startServer(): Promise<void> {
           room.hostKind = msg.hostKind ?? room.hostKind;
           room.remoteControlCapable =
             msg.remoteControlCapable ?? (room.hostKind === 'nodejs-native' || room.hostKind === 'sandbox');
+          if (Array.isArray(msg.monitors)) {
+            room.monitors = msg.monitors;
+          }
+          if (typeof msg.activeMonitorIndex === 'number') {
+            room.activeMonitorIndex = msg.activeMonitorIndex;
+          }
         } else {
           if (room.pin.length > 0 && (msg.pin ?? '').trim() !== room.pin) {
             sendJson(ws, {
@@ -356,6 +371,8 @@ async function startServer(): Promise<void> {
           hostLabel: room.hostLabel,
           hostKind: room.hostKind,
           remoteControlCapable: room.remoteControlCapable,
+          monitors: room.monitors,
+          activeMonitorIndex: room.activeMonitorIndex,
         });
 
         broadcastRoomState(room);
@@ -372,17 +389,37 @@ async function startServer(): Promise<void> {
         if (msg.hostLabel?.trim()) {
           room.hostLabel = msg.hostLabel.trim();
         }
+        if (Array.isArray(msg.monitors)) {
+          room.monitors = msg.monitors;
+        }
+        if (typeof msg.activeMonitorIndex === 'number') {
+          room.activeMonitorIndex = msg.activeMonitorIndex;
+        }
         broadcastRoomState(room);
         return;
       }
 
-      if (msg.type === 'input:pointer' || msg.type === 'input:key') {
+      if (
+        msg.type === 'input:pointer' ||
+        msg.type === 'input:key' ||
+        msg.type === 'monitor:select' ||
+        msg.type === 'host:command'
+      ) {
         if (meta.role !== 'viewer' || !room.host) return;
-        room.inputEventsRelayed += 1;
+        if (msg.type === 'input:pointer' || msg.type === 'input:key') {
+          room.inputEventsRelayed += 1;
+        }
         sendJson(room.host.ws, {
           ...msg,
           viewerId: meta.id,
         });
+        return;
+      }
+
+      if (msg.type === 'host:command-result' && meta.role === 'host') {
+        for (const viewer of room.viewers.values()) {
+          sendJson(viewer.ws, msg);
+        }
         return;
       }
 
@@ -451,11 +488,11 @@ async function startServer(): Promise<void> {
 
   const port = Number(process.env.PORT ?? 3000);
   server.listen(port, '0.0.0.0', () => {
-    console.log(`NodeDesk relay server listening on http://0.0.0.0:${port}`);
+    console.log(`sub relay server listening on http://0.0.0.0:${port}`);
   });
 }
 
 startServer().catch((err) => {
-  console.error('Failed to start NodeDesk server:', err);
+  console.error('Failed to start sub server:', err);
   process.exit(1);
 });
