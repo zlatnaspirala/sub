@@ -96,7 +96,7 @@ export function PipelineMathView() {
   return (
     <div className="space-y-4">
       <div>
-        <h1 className="text-xl font-semibold tracking-tight text-zinc-50">
+        <h1 className="text-xl font-semibold tracking-tight text-white">
           Frame Pipeline &amp; Bandwidth Calculator
         </h1>
         <p className="mt-0.5 text-xs text-zinc-400">
@@ -105,7 +105,7 @@ export function PipelineMathView() {
       </div>
 
       {/* Controls Grid */}
-      <div className="grid gap-3.5 rounded-lg border border-zinc-800 bg-[#0B0C0F]/90 p-4 backdrop-blur-sm md:grid-cols-2 lg:grid-cols-4">
+      <div className="sub7-panel grid gap-3.5 p-4 md:grid-cols-2 lg:grid-cols-4">
         <div className="space-y-2">
           <label htmlFor="res-select" className="block text-xs font-medium text-zinc-400">
             Desktop Resolution
@@ -114,10 +114,10 @@ export function PipelineMathView() {
             id="res-select"
             value={resIndex}
             onChange={(e) => setResIndex(Number(e.target.value))}
-            className="w-full rounded-lg border border-zinc-700 bg-[#050507] px-3 py-2 text-sm text-zinc-100 focus:border-emerald-500 focus:outline-none"
+            className="sub7-well w-full px-3 py-2 text-sm text-white focus:border-[#737dff] focus:outline-none"
           >
             {RESOLUTIONS.map((r, i) => (
-              <option key={r.label} value={i}>
+              <option key={r.label} value={i} className="bg-black text-white">
                 {r.label}
               </option>
             ))}
@@ -129,7 +129,7 @@ export function PipelineMathView() {
             <label htmlFor="fps-range" className="font-medium text-zinc-400">
               Target Frame Rate
             </label>
-            <span className="font-mono text-zinc-200 tabular-nums">{fps} fps</span>
+            <span className="font-mono text-[#38bdf8] tabular-nums">{fps} fps</span>
           </div>
           <input
             id="fps-range"
@@ -139,7 +139,7 @@ export function PipelineMathView() {
             step={1}
             value={fps}
             onChange={(e) => setFps(Number(e.target.value))}
-            className="w-full accent-emerald-500"
+            className="w-full accent-[#737dff] cursor-pointer"
           />
           <div className="flex justify-between text-[11px] font-mono text-zinc-500 tabular-nums">
             <span>5 fps</span>
@@ -156,10 +156,10 @@ export function PipelineMathView() {
             id="strategy-select"
             value={strategyId}
             onChange={(e) => setStrategyId(e.target.value as StrategyId)}
-            className="w-full rounded-lg border border-zinc-700 bg-[#050507] px-3 py-2 text-sm text-zinc-100 focus:border-emerald-500 focus:outline-none"
+            className="sub7-well w-full px-3 py-2 text-sm text-white focus:border-[#737dff] focus:outline-none"
           >
             {STRATEGIES.map((s) => (
-              <option key={s.id} value={s.id}>
+              <option key={s.id} value={s.id} className="bg-black text-white">
                 {s.label}
               </option>
             ))}
@@ -171,7 +171,7 @@ export function PipelineMathView() {
             <label htmlFor="activity-range" className="font-medium text-zinc-400">
               Changed Screen Area
             </label>
-            <span className="font-mono text-zinc-200 tabular-nums">{activityPct}%</span>
+            <span className="font-mono text-[#38bdf8] tabular-nums">{activityPct}%</span>
           </div>
           <input
             id="activity-range"
@@ -182,7 +182,7 @@ export function PipelineMathView() {
             value={activityPct}
             disabled={!strategy.scalesWithActivity}
             onChange={(e) => setActivityPct(Number(e.target.value))}
-            className="w-full accent-emerald-500 disabled:opacity-40"
+            className="w-full accent-[#737dff] disabled:opacity-40 cursor-pointer"
           />
           <div className="flex justify-between text-[11px] text-zinc-500">
             <span>Typing (5%)</span>
@@ -193,15 +193,15 @@ export function PipelineMathView() {
       </div>
 
       {/* Strategy Summary */}
-      <div className="text-sm text-zinc-300">
-        <span className="font-medium text-zinc-100">{strategy.label}:</span> {strategy.description}
+      <div className="sub7-well px-3 py-2 text-xs text-zinc-300">
+        <span className="font-semibold text-[#38bdf8]">{strategy.label}:</span> {strategy.description}
       </div>
 
       {/* Output Metrics Strip */}
-      <div className="grid gap-px overflow-hidden rounded-lg border border-zinc-800 bg-zinc-800 sm:grid-cols-2 lg:grid-cols-4">
-        <div className="bg-[#0B0C0F]/95 p-3.5">
+      <div className="sub7-panel grid gap-px overflow-hidden bg-[#0284c7] sm:grid-cols-2 lg:grid-cols-4">
+        <div className="bg-black p-3.5">
           <div className="text-xs text-zinc-400">Raw Uncompressed Frame</div>
-          <div className="mt-1 font-mono text-xl font-semibold text-zinc-100 tabular-nums">
+          <div className="mt-1 font-mono text-xl font-semibold text-white tabular-nums">
             {stats.rawFrameMB.toFixed(2)} MB
           </div>
           <div className="mt-0.5 font-mono text-[11px] text-zinc-500 tabular-nums">
@@ -209,29 +209,29 @@ export function PipelineMathView() {
           </div>
         </div>
 
-        <div className="bg-[#0B0C0F]/95 p-3.5">
-          <div className="text-xs text-zinc-400">Encoded Payload / Frame</div>
-          <div className="mt-1 font-mono text-xl font-semibold text-emerald-400 tabular-nums">
+        <div className="bg-[#06407a] p-3.5">
+          <div className="text-xs text-zinc-200">Encoded Payload / Frame</div>
+          <div className="mt-1 font-mono text-xl font-semibold text-white tabular-nums">
             {stats.encodedFrameKB >= 1024
               ? `${(stats.encodedFrameKB / 1024).toFixed(2)} MB`
               : `${stats.encodedFrameKB.toFixed(1)} KB`}
           </div>
-          <div className="mt-0.5 font-mono text-[11px] text-zinc-500 tabular-nums">
+          <div className="mt-0.5 font-mono text-[11px] text-[#7dd3fc] tabular-nums">
             +13 B binary header per WS packet
           </div>
         </div>
 
-        <div className="bg-[#0B0C0F]/95 p-3.5">
+        <div className="bg-black p-3.5">
           <div className="text-xs text-zinc-400">Binary WebSocket Bitrate</div>
-          <div className="mt-1 font-mono text-xl font-semibold text-zinc-100 tabular-nums">
+          <div className="mt-1 font-mono text-xl font-semibold text-white tabular-nums">
             {stats.binaryMbps.toFixed(2)} Mbps
           </div>
-          <div className="mt-0.5 font-mono text-[11px] text-amber-400 tabular-nums">
+          <div className="mt-0.5 font-mono text-[11px] text-amber-300 tabular-nums">
             {stats.base64Mbps.toFixed(2)} Mbps if Base64 JSON
           </div>
         </div>
 
-        <div className="bg-[#0B0C0F]/95 p-3.5">
+        <div className="bg-black p-3.5">
           <div className="text-xs text-zinc-400">Est. Client JS Decode</div>
           <div
             className={`mt-1 font-mono text-xl font-semibold tabular-nums ${
@@ -247,25 +247,29 @@ export function PipelineMathView() {
       </div>
 
       {/* Concrete Engineering Advice */}
-      <section className="rounded-lg border border-zinc-800 bg-[#0B0C0F]/90 p-4 space-y-2 backdrop-blur-sm">
-        <h2 className="text-sm font-semibold text-zinc-100">Engineering Takeaways for Node.js + Client JS</h2>
-        <ul className="space-y-1.5 text-xs text-zinc-300 list-disc pl-4">
-          <li>
-            Always send frames as <strong className="text-zinc-100">binary WebSocket frames</strong> (
-            <code className="text-emerald-400">ws.binaryType = &apos;arraybuffer&apos;</code>), never Base64 strings inside JSON.
-            Base64 adds 33% bandwidth and forces main-thread UTF-16 string allocation before decoding.
-          </li>
-          <li>
-            Use <code className="text-emerald-400">createImageBitmap(new Blob([payload], &#123; type: &apos;image/webp&apos; &#125;))</code>{' '}
-            on the client instead of <code className="text-zinc-200">new Image()</code> + Data URLs. It decodes asynchronously
-            off the main JS thread.
-          </li>
-          <li>
-            When running Node.js + <code className="text-emerald-400">ws</code> (TCP), implement{' '}
-            <strong className="text-zinc-100">frame dropping on backpressure</strong>: skip sending a new frame whenever{' '}
-            <code className="text-zinc-200">ws.bufferedAmount</code> exceeds ~1–2 MB, preventing latency from spiraling into seconds.
-          </li>
-        </ul>
+      <section className="sub7-panel overflow-hidden">
+        <div className="sub7-titlebar px-4 py-2">
+          <h2 className="text-sm font-semibold text-white">Engineering Takeaways for Node.js + Client JS</h2>
+        </div>
+        <div className="bg-black p-4">
+          <ul className="space-y-1.5 text-xs text-zinc-300 list-disc pl-4">
+            <li>
+              Always send frames as <strong className="text-white">binary WebSocket frames</strong> (
+              <code className="text-[#38bdf8]">ws.binaryType = &apos;arraybuffer&apos;</code>), never Base64 strings inside JSON.
+              Base64 adds 33% bandwidth and forces main-thread UTF-16 string allocation before decoding.
+            </li>
+            <li>
+              Use <code className="text-[#38bdf8]">createImageBitmap(new Blob([payload], &#123; type: &apos;image/webp&apos; &#125;))</code>{' '}
+              on the client instead of <code className="text-zinc-200">new Image()</code> + Data URLs. It decodes asynchronously
+              off the main JS thread.
+            </li>
+            <li>
+              When running Node.js + <code className="text-[#38bdf8]">ws</code> (TCP), implement{' '}
+              <strong className="text-white">frame dropping on backpressure</strong>: skip sending a new frame whenever{' '}
+              <code className="text-zinc-200">ws.bufferedAmount</code> exceeds ~1–2 MB, preventing latency from spiraling into seconds.
+            </li>
+          </ul>
+        </div>
       </section>
     </div>
   );

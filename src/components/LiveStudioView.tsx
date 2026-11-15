@@ -1050,21 +1050,21 @@ export function LiveStudioView({
 
   return (
     <div className="space-y-3">
-      {/* Connection Bar */}
-      <div className="flex flex-col gap-2.5 rounded-lg border border-zinc-800 bg-[#0B0C0F]/90 p-3 backdrop-blur-sm lg:flex-row lg:items-center lg:justify-between">
+      {/* Connection Bar — matches Sub7 2.1.5 top ip/uin + port + connect strip */}
+      <div className="sub7-panel flex flex-col gap-2.5 p-2.5 lg:flex-row lg:items-center lg:justify-between">
         <div className="flex flex-wrap items-center gap-2">
           {/* Mode Switch */}
-          <div className="flex items-center gap-1 rounded-md border border-zinc-800 bg-[#050507] p-1">
+          <div className="sub7-well flex items-center gap-1 p-1">
             <button
               type="button"
               onClick={() => {
                 setMode('nat-relay');
                 connectViewer('nat-relay', sessionId);
               }}
-              className={`rounded px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              className={`px-2.5 py-1 text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer ${
                 mode === 'nat-relay'
-                  ? 'bg-emerald-500 text-zinc-950 font-semibold'
-                  : 'text-zinc-400 hover:text-zinc-100'
+                  ? 'sub7-btn-active font-semibold'
+                  : 'sub7-nav-btn'
               }`}
             >
               Remote PC (NAT Bridge)
@@ -1075,10 +1075,10 @@ export function LiveStudioView({
                 setMode('direct-node');
                 disconnectWs();
               }}
-              className={`rounded px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              className={`px-2.5 py-1 text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer ${
                 mode === 'direct-node'
-                  ? 'bg-emerald-500 text-zinc-950 font-semibold'
-                  : 'text-zinc-400 hover:text-zinc-100'
+                  ? 'sub7-btn-active font-semibold'
+                  : 'sub7-nav-btn'
               }`}
             >
               Direct LAN Host (ws://)
@@ -1087,8 +1087,8 @@ export function LiveStudioView({
 
           {mode === 'nat-relay' ? (
             <div className="flex flex-wrap items-center gap-2">
-              <label htmlFor="relay-session-id" className="text-xs text-zinc-400">
-                Session
+              <label htmlFor="relay-session-id" className="text-xs text-zinc-300">
+                Session:
               </label>
               <input
                 id="relay-session-id"
@@ -1098,10 +1098,10 @@ export function LiveStudioView({
                   setSessionId(e.target.value);
                   onSessionIdChange(e.target.value);
                 }}
-                className="w-28 rounded-md border border-zinc-700 bg-[#050507] px-2.5 py-1 font-mono text-xs text-zinc-100 focus:border-emerald-500 focus:outline-none"
+                className="sub7-well w-28 px-2.5 py-1 font-mono text-xs text-white focus:border-[#737dff] focus:outline-none"
               />
-              <label htmlFor="relay-pin" className="text-xs text-zinc-400">
-                PIN
+              <label htmlFor="relay-pin" className="text-xs text-zinc-300">
+                PIN:
               </label>
               <input
                 id="relay-pin"
@@ -1109,13 +1109,13 @@ export function LiveStudioView({
                 value={pin}
                 placeholder="Optional"
                 onChange={(e) => setPin(e.target.value)}
-                className="w-24 rounded-md border border-zinc-700 bg-[#050507] px-2.5 py-1 font-mono text-xs text-zinc-100 focus:border-emerald-500 focus:outline-none"
+                className="sub7-well w-24 px-2.5 py-1 font-mono text-xs text-white focus:border-[#737dff] focus:outline-none"
               />
             </div>
           ) : (
             <div className="flex flex-wrap items-center gap-2">
-              <label htmlFor="direct-ws-url" className="text-xs text-zinc-400 whitespace-nowrap">
-                Host WS
+              <label htmlFor="direct-ws-url" className="text-xs text-zinc-300 whitespace-nowrap">
+                Host WS:
               </label>
               <input
                 id="direct-ws-url"
@@ -1123,7 +1123,7 @@ export function LiveStudioView({
                 value={directWsUrl}
                 onChange={(e) => setDirectWsUrl(e.target.value)}
                 placeholder="ws://192.168.1.50:8080/ws"
-                className="w-60 sm:w-72 rounded-md border border-zinc-700 bg-[#050507] px-2.5 py-1 font-mono text-xs text-zinc-100 focus:border-emerald-500 focus:outline-none"
+                className="sub7-well w-60 sm:w-72 px-2.5 py-1 font-mono text-xs text-white focus:border-[#737dff] focus:outline-none"
               />
             </div>
           )}
@@ -1131,10 +1131,10 @@ export function LiveStudioView({
 
         {/* Live Telemetry & Connect / New Tab Actions */}
         <div className="flex flex-wrap items-center gap-2.5">
-          <div className="flex items-center gap-2.5 text-xs font-mono tabular-nums text-zinc-300">
+          <div className="flex items-center gap-2.5 text-xs font-mono tabular-nums text-zinc-200">
             <span className="inline-flex items-center gap-1.5">
               <span
-                className={`h-2 w-2 rounded-full ${
+                className={`h-2 w-2 ${
                   wsState === 'connected'
                     ? hostConnected
                       ? 'bg-emerald-400'
@@ -1144,7 +1144,7 @@ export function LiveStudioView({
                       : 'bg-zinc-600'
                 }`}
               />
-              <span className="font-sans text-zinc-200">
+              <span className="font-sans text-white">
                 {wsState === 'connected'
                   ? hostConnected
                     ? 'Streaming'
@@ -1152,14 +1152,14 @@ export function LiveStudioView({
                   : wsState}
               </span>
             </span>
-            <span className="text-zinc-600">·</span>
+            <span className="text-[#7f8794]">·</span>
             <span className="inline-flex items-center gap-1.5" title={latencyStats.tier.summary}>
               <span className="inline-flex items-end gap-[2px] h-3" aria-hidden="true">
                 {[1, 2, 3, 4].map((bar) => (
                   <span
                     key={bar}
                     style={{ height: `${bar * 3}px` }}
-                    className={`w-[3px] rounded-[1px] transition-colors ${
+                    className={`w-[3px] transition-colors ${
                       bar <= latencyStats.tier.bars ? latencyStats.tier.barClass : 'bg-zinc-700'
                     }`}
                   />
@@ -1169,9 +1169,9 @@ export function LiveStudioView({
                 {rttMs !== null ? `${rttMs} ms` : '— ms'}
               </span>
             </span>
-            <span className="text-zinc-600">·</span>
+            <span className="text-[#7f8794]">·</span>
             <span>{fpsActual} fps</span>
-            <span className="text-zinc-600">·</span>
+            <span className="text-[#7f8794]">·</span>
             <span>{kbpsActual} KB/s</span>
           </div>
 
@@ -1180,9 +1180,9 @@ export function LiveStudioView({
               href={clientTabUrl}
               target="_blank"
               rel="noopener noreferrer"
-              className="inline-flex items-center gap-1.5 rounded-md border border-zinc-700 bg-zinc-900/90 px-2.5 py-1.5 text-xs font-medium text-zinc-200 transition-colors hover:border-zinc-500 hover:bg-zinc-800 whitespace-nowrap shrink-0"
+              className="sub7-btn inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium whitespace-nowrap shrink-0"
             >
-              <ExternalLink className="h-3.5 w-3.5 text-emerald-400" />
+              <ExternalLink className="h-3.5 w-3.5 text-[#9ba3ff]" />
               <span>Open Client in New Tab</span>
             </a>
           )}
@@ -1191,7 +1191,7 @@ export function LiveStudioView({
             <button
               type="button"
               onClick={disconnectWs}
-              className="inline-flex items-center gap-1.5 rounded-md border border-rose-500/40 bg-rose-950/50 px-3 py-1.5 text-xs font-medium text-rose-200 transition-colors hover:bg-rose-900/60 whitespace-nowrap shrink-0 cursor-pointer"
+              className="sub7-btn inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#7dd3fc] hover:text-white whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Square className="h-3.5 w-3.5" />
               <span>Disconnect</span>
@@ -1200,7 +1200,7 @@ export function LiveStudioView({
             <button
               type="button"
               onClick={() => connectViewer(mode, mode === 'direct-node' ? directWsUrl : sessionId)}
-              className="inline-flex items-center gap-1.5 rounded-md bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-zinc-950 transition-colors hover:bg-emerald-400 whitespace-nowrap shrink-0 cursor-pointer"
+              className="sub7-btn-active inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Play className="h-3.5 w-3.5" />
               <span>Connect</span>
@@ -1210,7 +1210,7 @@ export function LiveStudioView({
       </div>
 
       {errorMsg && (
-        <div className="rounded-lg border border-amber-500/40 bg-amber-950/30 px-3 py-2 text-xs text-amber-100">
+        <div className="sub7-panel border-amber-400 bg-black px-3 py-2 text-xs text-amber-200">
           {errorMsg}
         </div>
       )}
@@ -1220,41 +1220,41 @@ export function LiveStudioView({
         <div className={isStandaloneClient ? 'lg:col-span-12' : 'lg:col-span-8'}>
           <div
             ref={viewportShellRef}
-            className={`rounded-lg border border-zinc-800 bg-[#0B0C0F]/95 backdrop-blur-sm overflow-hidden flex flex-col ${
-              isFullscreen ? 'h-screen w-screen rounded-none border-0 bg-black' : ''
+            className={`sub7-panel overflow-hidden flex flex-col ${
+              isFullscreen ? 'h-screen w-screen border-0 bg-black' : ''
             }`}
           >
             {/* Remote Desktop Controls Header (also available inside Fullscreen!) */}
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-800 bg-[#0B0C0F] px-3 py-2 shrink-0">
-              <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-300">
-                <span className="font-medium text-zinc-100">
+            <div className="sub7-titlebar flex flex-wrap items-center justify-between gap-2 px-3 py-2 shrink-0">
+              <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-100">
+                <span className="font-semibold text-white">
                   {hostConnected ? hostLabel : 'No Host PC Connected'}
                 </span>
-                <span className="text-zinc-600">·</span>
-                <span className={hostConnected && remoteControlCapable ? 'text-emerald-400' : 'text-zinc-400'}>
+                <span className="text-[#7dd3fc]/60">·</span>
+                <span className={hostConnected && remoteControlCapable ? 'text-[#7dd3fc] font-semibold' : 'text-zinc-200'}>
                   {hostConnected && remoteControlCapable ? 'OS Mouse & Keys Active' : 'Standby'}
                 </span>
-                <span className="text-zinc-600">·</span>
+                <span className="text-[#7dd3fc]/60">·</span>
                 <span className="font-mono tabular-nums">
                   {frameResolution.w > 0 ? `${frameResolution.w}×${frameResolution.h}` : '—'}
                 </span>
                 {cursorCoords && (
                   <>
-                    <span className="text-zinc-600">·</span>
-                    <span className="font-mono tabular-nums text-emerald-400">
+                    <span className="text-[#7dd3fc]/60">·</span>
+                    <span className="font-mono tabular-nums text-[#7dd3fc]">
                       {cursorCoords.x},{cursorCoords.y}
                     </span>
                   </>
                 )}
                 {lastKeyEvent && (
                   <>
-                    <span className="text-zinc-600">·</span>
-                    <span className="font-mono text-zinc-200">{lastKeyEvent}</span>
+                    <span className="text-[#7dd3fc]/60">·</span>
+                    <span className="font-mono text-white">{lastKeyEvent}</span>
                   </>
                 )}
-                <span className="text-zinc-600">·</span>
+                <span className="text-[#7dd3fc]/60">·</span>
                 <span className="font-mono tabular-nums">Frames: {totalFrames}</span>
-                <span className="text-zinc-600">·</span>
+                <span className="text-[#7dd3fc]/60">·</span>
                 <span className={`inline-flex items-center gap-1 font-mono tabular-nums ${latencyStats.tier.textClass}`}>
                   <Activity className="h-3 w-3 shrink-0" />
                   <span>{rttMs !== null ? `${rttMs}ms` : '—'}</span>
@@ -1263,16 +1263,16 @@ export function LiveStudioView({
 
               <div className="flex flex-wrap items-center gap-1.5">
                 {monitors.length > 0 && (
-                  <label className="inline-flex items-center gap-1 rounded border border-zinc-700 bg-[#050507] px-2 py-1 text-xs text-zinc-300">
-                    <MonitorIcon className="h-3 w-3 text-emerald-400 shrink-0" />
+                  <label className="sub7-well inline-flex items-center gap-1 px-2 py-1 text-xs text-zinc-200">
+                    <MonitorIcon className="h-3 w-3 text-[#38bdf8] shrink-0" />
                     <select
                       aria-label="Select remote monitor"
                       value={activeMonitorIndex}
                       onChange={(e) => selectMonitor(Number(e.target.value))}
-                      className="bg-transparent font-mono text-xs text-zinc-100 focus:outline-none cursor-pointer"
+                      className="bg-black font-mono text-xs text-white focus:outline-none cursor-pointer"
                     >
                       {monitors.map((m) => (
-                        <option key={m.index} value={m.index} className="bg-[#0B0C0F] text-zinc-100">
+                        <option key={m.index} value={m.index} className="bg-black text-white">
                           {m.name} ({m.width}×{m.height})
                         </option>
                       ))}
@@ -1292,10 +1292,8 @@ export function LiveStudioView({
                       ? 'Mute Web Audio playback and stop host audio capture'
                       : 'Enable Web Audio API playback & request host system audio stream'
                   }
-                  className={`inline-flex items-center gap-1 rounded border px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
-                    audioEnabled
-                      ? 'border-emerald-400 bg-emerald-500 text-zinc-950 font-semibold'
-                      : 'border-zinc-700 bg-[#050507] text-zinc-300 hover:bg-zinc-800'
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                    audioEnabled ? 'sub7-btn-active font-semibold' : 'sub7-btn'
                   }`}
                 >
                   {audioEnabled ? <Volume2 className="h-3 w-3" /> : <VolumeX className="h-3 w-3" />}
@@ -1305,10 +1303,8 @@ export function LiveStudioView({
                 <button
                   type="button"
                   onClick={() => setRemoteMouseEnabled((v) => !v)}
-                  className={`inline-flex items-center gap-1 rounded border px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                    remoteMouseEnabled
-                      ? 'border-emerald-400 bg-emerald-500 text-zinc-950 font-semibold'
-                      : 'border-zinc-700 bg-[#050507] text-zinc-300 hover:bg-zinc-800'
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer ${
+                    remoteMouseEnabled ? 'sub7-btn-active font-semibold' : 'sub7-btn'
                   }`}
                 >
                   <MousePointer className="h-3 w-3" />
@@ -1318,10 +1314,8 @@ export function LiveStudioView({
                 <button
                   type="button"
                   onClick={() => setCaptureKeyboard((v) => !v)}
-                  className={`inline-flex items-center gap-1 rounded border px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                    captureKeyboard
-                      ? 'border-emerald-400 bg-emerald-500 text-zinc-950 font-semibold'
-                      : 'border-zinc-700 bg-[#050507] text-zinc-300 hover:bg-zinc-800'
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer ${
+                    captureKeyboard ? 'sub7-btn-active font-semibold' : 'sub7-btn'
                   }`}
                 >
                   <Keyboard className="h-3 w-3" />
@@ -1335,7 +1329,7 @@ export function LiveStudioView({
                     emitKey('up', 'Escape', 'Escape');
                   }}
                   disabled={wsState !== 'connected'}
-                  className="rounded border border-zinc-700 bg-[#050507] px-2 py-1 font-mono text-xs text-zinc-300 hover:bg-zinc-800 disabled:opacity-40 cursor-pointer"
+                  className="sub7-btn px-2 py-1 font-mono text-xs disabled:opacity-40 cursor-pointer"
                 >
                   Esc
                 </button>
@@ -1348,7 +1342,7 @@ export function LiveStudioView({
                     emitKey('up', 'Control', 'ControlLeft');
                   }}
                   disabled={wsState !== 'connected'}
-                  className="rounded border border-zinc-700 bg-[#050507] px-2 py-1 font-mono text-xs text-zinc-300 hover:bg-zinc-800 disabled:opacity-40 cursor-pointer"
+                  className="sub7-btn px-2 py-1 font-mono text-xs disabled:opacity-40 cursor-pointer"
                 >
                   Ctrl+C
                 </button>
@@ -1361,7 +1355,7 @@ export function LiveStudioView({
                     emitKey('up', 'Control', 'ControlLeft');
                   }}
                   disabled={wsState !== 'connected'}
-                  className="rounded border border-zinc-700 bg-[#050507] px-2 py-1 font-mono text-xs text-zinc-300 hover:bg-zinc-800 disabled:opacity-40 cursor-pointer"
+                  className="sub7-btn px-2 py-1 font-mono text-xs disabled:opacity-40 cursor-pointer"
                 >
                   Ctrl+V
                 </button>
@@ -1378,15 +1372,13 @@ export function LiveStudioView({
                       ? 'Stop recording and download WebM file'
                       : 'Capture incoming remote desktop video stream as WebM'
                   }
-                  className={`inline-flex items-center gap-1.5 rounded border px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
-                    isRecording
-                      ? 'border-rose-500 bg-rose-600/20 text-rose-200 hover:bg-rose-600/30'
-                      : 'border-zinc-700 bg-[#050507] text-zinc-300 hover:border-zinc-500 hover:text-zinc-100'
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                    isRecording ? 'sub7-btn-active font-semibold' : 'sub7-btn'
                   }`}
                 >
                   {isRecording ? (
                     <>
-                      <Square className="h-3 w-3 fill-rose-400 text-rose-400 animate-pulse" />
+                      <Square className="h-3 w-3 fill-rose-500 text-rose-500 animate-pulse" />
                       <span className="font-mono tabular-nums">Stop · {formatDuration(recordingSec)}</span>
                     </>
                   ) : (
@@ -1403,7 +1395,7 @@ export function LiveStudioView({
                     e.currentTarget.blur();
                     void toggleFullscreen();
                   }}
-                  className="inline-flex items-center gap-1 rounded border border-zinc-600 bg-zinc-900 px-2.5 py-1 text-xs font-medium text-zinc-100 hover:border-emerald-400 hover:text-emerald-400 whitespace-nowrap shrink-0 cursor-pointer"
+                  className="sub7-btn inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   {isFullscreen ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
                   <span>{isFullscreen ? 'Exit Fullscreen' : 'Fullscreen'}</span>
@@ -1413,8 +1405,8 @@ export function LiveStudioView({
 
             {/* Canvas Stage */}
             <div
-              className={`relative flex items-center justify-center bg-[#050507] ${
-                isFullscreen ? 'flex-1 p-0 bg-black' : 'min-h-[400px] p-1.5'
+              className={`relative flex items-center justify-center bg-black ${
+                isFullscreen ? 'flex-1 p-0' : 'min-h-[400px] p-1.5'
               }`}
             >
               <canvas
@@ -1441,190 +1433,192 @@ export function LiveStudioView({
                 onContextMenu={(e) => e.preventDefault()}
                 className={`${
                   isFullscreen
-                    ? 'h-full w-full border-0 rounded-none'
+                    ? 'h-full w-full border-0'
                     : isStandaloneClient
-                      ? 'max-h-[80vh] rounded-md border border-zinc-800'
-                      : 'max-h-[620px] rounded-md border border-zinc-800'
-                } w-full cursor-crosshair bg-black object-contain touch-none focus:outline-none focus:border-emerald-500/60`}
+                      ? 'max-h-[80vh] border border-[#0284c7]'
+                      : 'max-h-[620px] border border-[#0284c7]'
+                } w-full cursor-crosshair bg-black object-contain touch-none focus:outline-none focus:border-[#737dff]`}
               />
 
               {waitingForRealHost && hostConnected && audioOnlyHost ? (
-                <div className="absolute inset-0 flex items-center justify-center p-4 bg-[#050507]/95">
-                  <div className="w-full max-w-md rounded-lg border border-emerald-500/40 bg-[#0B0C0F] p-5 space-y-4">
-                    <div className="flex items-center justify-between gap-2">
+                <div className="absolute inset-0 flex items-center justify-center p-4 bg-black/95">
+                  <div className="sub7-panel w-full max-w-md overflow-hidden">
+                    <div className="sub7-titlebar flex items-center justify-between gap-2 px-4 py-2.5">
                       <div className="flex items-center gap-2">
                         {audioEnabled ? (
-                          <Volume2 className="h-5 w-5 text-emerald-400 animate-pulse" />
+                          <Volume2 className="h-4 w-4 text-[#7dd3fc] animate-pulse" />
                         ) : (
-                          <VolumeX className="h-5 w-5 text-zinc-400" />
+                          <VolumeX className="h-4 w-4 text-zinc-300" />
                         )}
                         <div>
-                          <h2 className="text-sm font-semibold text-zinc-100">{hostLabel}</h2>
-                          <p className="font-mono text-[11px] text-emerald-400">
+                          <h2 className="text-sm font-semibold text-white">{hostLabel}</h2>
+                          <p className="font-mono text-[11px] text-[#7dd3fc]">
                             Audio-Only Mode · {audioFormatLabel}
                           </p>
                         </div>
                       </div>
-                      <span className="font-mono text-xs tabular-nums text-zinc-300">
+                      <span className="font-mono text-xs tabular-nums text-white">
                         {audioKbps > 0 ? `${audioKbps} kbps` : hostAudioStreaming ? 'PCM Ready' : 'Idle'}
                       </span>
                     </div>
 
-                    <div className="rounded border border-zinc-800 bg-[#050507] p-3 space-y-2">
-                      <div className="flex items-end justify-between gap-1 h-12">
-                        {Array.from({ length: 24 }).map((_, idx) => {
-                          const threshold = ((idx + 1) / 24) * 100;
-                          const active = audioEnabled && audioLevel >= threshold * 0.7;
-                          const barH = audioEnabled
-                            ? Math.max(16, Math.min(100, audioLevel * (0.5 + ((idx % 5) * 0.14))))
-                            : 14;
-                          return (
-                            <div
-                              key={idx}
-                              style={{ height: `${barH}%` }}
-                              className={`flex-1 rounded-[1px] transition-all duration-75 ${
-                                active ? 'bg-emerald-400' : 'bg-zinc-800'
-                              }`}
-                            />
-                          );
-                        })}
+                    <div className="bg-black p-4 space-y-4">
+                      <div className="sub7-well p-3 space-y-2">
+                        <div className="flex items-end justify-between gap-1 h-12">
+                          {Array.from({ length: 24 }).map((_, idx) => {
+                            const threshold = ((idx + 1) / 24) * 100;
+                            const active = audioEnabled && audioLevel >= threshold * 0.7;
+                            const barH = audioEnabled
+                              ? Math.max(16, Math.min(100, audioLevel * (0.5 + ((idx % 5) * 0.14))))
+                              : 14;
+                            return (
+                              <div
+                                key={idx}
+                                style={{ height: `${barH}%` }}
+                                className={`flex-1 transition-all duration-75 ${
+                                  active ? 'bg-[#38bdf8]' : 'bg-zinc-800'
+                                }`}
+                              />
+                            );
+                          })}
+                        </div>
+                        <div className="flex items-center justify-between font-mono text-[10px] text-zinc-400">
+                          <span>Web Audio API (AudioContext 48 kHz)</span>
+                          <span>Level {audioLevel}%</span>
+                        </div>
                       </div>
-                      <div className="flex items-center justify-between font-mono text-[10px] text-zinc-500">
-                        <span>Web Audio API (AudioContext 48 kHz)</span>
-                        <span>Level {audioLevel}%</span>
-                      </div>
-                    </div>
 
-                    <div className="flex items-center gap-3">
-                      <button
-                        type="button"
-                        onClick={() => void toggleAudio()}
-                        className={`flex-1 inline-flex items-center justify-center gap-2 rounded-md px-3 py-2 text-xs font-semibold transition-colors cursor-pointer ${
-                          audioEnabled
-                            ? 'border border-rose-500/40 bg-rose-950/60 text-rose-200 hover:bg-rose-900/60'
-                            : 'bg-emerald-500 text-zinc-950 hover:bg-emerald-400'
-                        }`}
-                      >
-                        {audioEnabled ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
-                        <span>{audioEnabled ? 'Mute System Audio' : 'Listen via Web Audio'}</span>
-                      </button>
-                      <label className="flex items-center gap-2 text-xs font-mono text-zinc-300">
-                        <span>Vol</span>
-                        <input
-                          type="range"
-                          min={0}
-                          max={100}
-                          value={audioVolume}
-                          onChange={(e) => setAudioVolume(Number(e.target.value))}
-                          className="w-20 accent-emerald-500 cursor-pointer"
-                        />
-                      </label>
+                      <div className="flex items-center gap-3">
+                        <button
+                          type="button"
+                          onClick={() => void toggleAudio()}
+                          className={`flex-1 inline-flex items-center justify-center gap-2 px-3 py-2 text-xs font-semibold cursor-pointer ${
+                            audioEnabled ? 'sub7-btn text-[#7dd3fc]' : 'sub7-btn-active'
+                          }`}
+                        >
+                          {audioEnabled ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
+                          <span>{audioEnabled ? 'Mute System Audio' : 'Listen via Web Audio'}</span>
+                        </button>
+                        <label className="flex items-center gap-2 text-xs font-mono text-zinc-200">
+                          <span>Vol</span>
+                          <input
+                            type="range"
+                            min={0}
+                            max={100}
+                            value={audioVolume}
+                            onChange={(e) => setAudioVolume(Number(e.target.value))}
+                            className="w-20 accent-[#737dff] cursor-pointer"
+                          />
+                        </label>
+                      </div>
                     </div>
                   </div>
                 </div>
               ) : (
                 waitingForRealHost && (
-                  <div className="absolute inset-0 flex items-center justify-center p-4 bg-[#050507]/90">
-                    <div className="w-full max-w-xl rounded-lg border border-zinc-800 bg-[#0B0C0F] p-4 space-y-3">
-                      <div className="flex items-center justify-between gap-2">
+                  <div className="absolute inset-0 flex items-center justify-center p-4 bg-black/92">
+                    <div className="sub7-panel w-full max-w-xl overflow-hidden">
+                      <div className="sub7-titlebar flex items-center justify-between gap-2 px-3.5 py-2">
                         <div className="flex items-center gap-2">
-                          <MonitorIcon className="h-4 w-4 text-emerald-400" />
-                          <h2 className="text-sm font-semibold text-zinc-100">
+                          <MonitorIcon className="h-4 w-4 text-[#7dd3fc]" />
+                          <h2 className="text-sm font-semibold text-white">
                             {mode === 'nat-relay'
                               ? `Waiting for Real PC on Session "${sessionId}"`
                               : 'Connect to Direct Node.js Host on Target PC'}
                           </h2>
                         </div>
-                        <span className="font-mono text-[11px] text-emerald-400">
+                        <span className="font-mono text-[11px] text-[#7dd3fc]">
                           {wsState === 'connected' ? 'Bridge Ready' : wsState}
                         </span>
                       </div>
 
-                      <p className="text-xs leading-relaxed text-zinc-300">
-                        This web app runs in a headless cloud container with no physical monitor. To share a{' '}
-                        <strong className="text-zinc-100">real full-screen desktop with OS mouse &amp; keyboard control</strong>{' '}
-                        (or <strong className="text-zinc-100">audio-only system sound</strong>), run a Node.js host on your PC:
-                      </p>
+                      <div className="bg-[#06407a] p-4 space-y-3">
+                        <p className="text-xs leading-relaxed text-zinc-100">
+                          This web app runs in a headless cloud container with no physical monitor. To share a{' '}
+                          <strong className="text-white">real full-screen desktop with OS mouse &amp; keyboard control</strong>{' '}
+                          (or <strong className="text-white">audio-only system sound</strong>), run a Node.js host on your PC:
+                        </p>
 
-                      {mode === 'nat-relay' ? (
-                        <>
-                          <div className="rounded-md border border-zinc-800 bg-[#050507] p-2.5 space-y-1.5">
-                            <div className="flex items-center justify-between text-[11px] text-zinc-400">
-                              <span>1. Download pre-configured agent (auto-connects to this URL)</span>
-                              <button
-                                type="button"
-                                onClick={() => void handleCopyNatCmd()}
-                                className="inline-flex items-center gap-1 text-emerald-400 hover:text-emerald-300 cursor-pointer"
-                              >
-                                {copiedCmd ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
-                                <span>{copiedCmd ? 'Copied' : 'Copy Command'}</span>
-                              </button>
-                            </div>
-                            <pre className="overflow-x-auto font-mono text-xs text-emerald-400">
-                              {natAgentTemplate.installCmd} && {natAgentTemplate.runCmd}
-                            </pre>
-                          </div>
-
-                          <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                            <div className="flex flex-wrap items-center gap-2">
-                              <button
-                                type="button"
-                                onClick={handleDownloadNatAgent}
-                                className="inline-flex items-center gap-1.5 rounded-md bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-emerald-400 cursor-pointer"
-                              >
-                                <Download className="h-3.5 w-3.5" />
-                                <span>Download agent-nat.mjs</span>
-                              </button>
-                              <button
-                                type="button"
-                                onClick={handleDownloadAudioAgent}
-                                className="inline-flex items-center gap-1.5 rounded-md border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-emerald-300 hover:border-emerald-500/60 hover:bg-zinc-800 cursor-pointer"
-                              >
-                                <Volume2 className="h-3.5 w-3.5" />
-                                <span>Download audio-host.mjs</span>
-                              </button>
-                              {onNavigateToAgents && (
+                        {mode === 'nat-relay' ? (
+                          <>
+                            <div className="sub7-well p-2.5 space-y-1.5">
+                              <div className="flex items-center justify-between text-[11px] text-zinc-300">
+                                <span>1. Download pre-configured agent (auto-connects to this URL)</span>
                                 <button
                                   type="button"
-                                  onClick={onNavigateToAgents}
-                                  className="rounded-md border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-800 cursor-pointer"
+                                  onClick={() => void handleCopyNatCmd()}
+                                  className="inline-flex items-center gap-1 text-[#38bdf8] hover:text-[#7dd3fc] cursor-pointer"
                                 >
-                                  All Host Scripts
+                                  {copiedCmd ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
+                                  <span>{copiedCmd ? 'Copied' : 'Copy Command'}</span>
                                 </button>
-                              )}
+                              </div>
+                              <pre className="overflow-x-auto font-mono text-xs text-[#38bdf8]">
+                                {natAgentTemplate.installCmd} && {natAgentTemplate.runCmd}
+                              </pre>
                             </div>
 
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setMode('direct-node');
-                                setDirectWsUrl(defaultLoopbackWsUrl);
-                                connectViewer('direct-node', defaultLoopbackWsUrl);
-                              }}
-                              className="text-[11px] text-zinc-500 hover:text-zinc-300 underline cursor-pointer"
-                            >
-                              Test Loopback Engine Only
-                            </button>
+                            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <button
+                                  type="button"
+                                  onClick={handleDownloadNatAgent}
+                                  className="sub7-btn-active inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold cursor-pointer"
+                                >
+                                  <Download className="h-3.5 w-3.5" />
+                                  <span>Download agent-nat.mjs</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={handleDownloadAudioAgent}
+                                  className="sub7-btn inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium cursor-pointer"
+                                >
+                                  <Volume2 className="h-3.5 w-3.5 text-[#38bdf8]" />
+                                  <span>Download audio-host.mjs</span>
+                                </button>
+                                {onNavigateToAgents && (
+                                  <button
+                                    type="button"
+                                    onClick={onNavigateToAgents}
+                                    className="sub7-btn px-3 py-1.5 text-xs font-medium cursor-pointer"
+                                  >
+                                    All Host Scripts
+                                  </button>
+                                )}
+                              </div>
+
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setMode('direct-node');
+                                  setDirectWsUrl(defaultLoopbackWsUrl);
+                                  connectViewer('direct-node', defaultLoopbackWsUrl);
+                                }}
+                                className="text-[11px] text-[#7dd3fc] hover:text-white underline cursor-pointer"
+                              >
+                                Test Loopback Engine Only
+                              </button>
+                            </div>
+                          </>
+                        ) : (
+                          <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                            <p className="font-mono text-xs text-zinc-100">
+                              Run <span className="text-[#7dd3fc]">node desktop-host.mjs</span> or{' '}
+                              <span className="text-[#7dd3fc]">node audio-host.mjs --direct</span> on your PC, enter{' '}
+                              <span className="text-white">ws://&lt;ip&gt;:8080/ws</span> above, and click Connect.
+                            </p>
+                            {onNavigateToAgents && (
+                              <button
+                                type="button"
+                                onClick={onNavigateToAgents}
+                                className="sub7-btn-active px-3 py-1.5 text-xs font-semibold cursor-pointer"
+                              >
+                                Get Host Scripts
+                              </button>
+                            )}
                           </div>
-                        </>
-                      ) : (
-                        <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                          <p className="font-mono text-xs text-zinc-400">
-                            Run <span className="text-emerald-400">node desktop-host.mjs</span> or{' '}
-                            <span className="text-emerald-400">node audio-host.mjs --direct</span> on your PC, enter{' '}
-                            <span className="text-zinc-200">ws://&lt;ip&gt;:8080/ws</span> above, and click Connect.
-                          </p>
-                          {onNavigateToAgents && (
-                            <button
-                              type="button"
-                              onClick={onNavigateToAgents}
-                              className="rounded-md bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-emerald-400 cursor-pointer"
-                            >
-                              Get Host Scripts
-                            </button>
-                          )}
-                        </div>
-                      )}
+                        )}
+                      </div>
                     </div>
                   </div>
                 )
@@ -1636,131 +1630,133 @@ export function LiveStudioView({
         {/* Right Column: Session & Connection Details */}
         {!isStandaloneClient && (
           <div className="space-y-3 lg:col-span-4">
-            <div className="rounded-lg border border-zinc-800 bg-[#0B0C0F]/90 p-3 space-y-2.5 backdrop-blur-sm">
-              <div className="flex items-center gap-2">
-                <Server className="h-4 w-4 text-emerald-400" />
-                <h2 className="text-sm font-semibold text-zinc-100">
+            <div className="sub7-panel overflow-hidden">
+              <div className="sub7-titlebar flex items-center gap-2 px-3 py-2">
+                <Server className="h-4 w-4 text-[#7dd3fc]" />
+                <h2 className="text-sm font-semibold text-white">
                   {mode === 'nat-relay' ? 'Strict-NAT Bridge & Signaling' : 'Direct LAN Node.js Host'}
                 </h2>
               </div>
-              <p className="text-xs leading-relaxed text-zinc-300">
-                {mode === 'nat-relay'
-                  ? 'Your PC runs agent-nat.mjs, captures the full physical monitor via node-screenshots, injects OS mouse/keyboard input via koffi (DPI-aware Win32 / X11 / CoreGraphics), and bridges outbound over port 443.'
-                  : 'Connects directly from this Remote Browser to desktop-host.mjs on your LAN or tunnel with zero relay hop.'}
-              </p>
-              <div className="border-t border-zinc-800 pt-2.5 space-y-1.5 text-xs text-zinc-400">
-                <div className="flex justify-between gap-2">
-                  <span className="shrink-0">Bridge WS</span>
-                  <span className="font-mono text-emerald-400 truncate">{defaultRelayWsUrl}</span>
-                </div>
-                <div className="flex justify-between">
-                  <span>Peer ID</span>
-                  <span className="font-mono text-zinc-200">{peerId ?? '—'}</span>
-                </div>
-                <div className="flex justify-between">
-                  <span>Mouse Cadence</span>
-                  <span className="font-mono text-zinc-200">60 Hz (16 ms) · Normalized [0..1]</span>
-                </div>
-              </div>
-              {onNavigateToAgents && (
-                <button
-                  type="button"
-                  onClick={onNavigateToAgents}
-                  className="w-full rounded-md border border-zinc-700 bg-[#050507] px-3 py-1.5 text-xs font-medium text-emerald-400 hover:bg-zinc-800 cursor-pointer"
-                >
+              <div className="bg-black p-3 space-y-2.5">
+                <p className="text-xs leading-relaxed text-zinc-300">
                   {mode === 'nat-relay'
-                    ? 'Configure & Download agent-nat.mjs →'
-                    : 'Configure & Download desktop-host.mjs →'}
-                </button>
-              )}
+                    ? 'Your PC runs agent-nat.mjs, captures the full physical monitor via node-screenshots, injects OS mouse/keyboard input via koffi (DPI-aware Win32 / X11 / CoreGraphics), and bridges outbound over port 443.'
+                    : 'Connects directly from this Remote Browser to desktop-host.mjs on your LAN or tunnel with zero relay hop.'}
+                </p>
+                <div className="border-t border-[#0284c7]/50 pt-2.5 space-y-1.5 text-xs text-zinc-400">
+                  <div className="flex justify-between gap-2">
+                    <span className="shrink-0">Bridge WS</span>
+                    <span className="font-mono text-[#38bdf8] truncate">{defaultRelayWsUrl}</span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span>Peer ID</span>
+                    <span className="font-mono text-white">{peerId ?? '—'}</span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span>Mouse Cadence</span>
+                    <span className="font-mono text-white">60 Hz (16 ms) · Normalized [0..1]</span>
+                  </div>
+                </div>
+                {onNavigateToAgents && (
+                  <button
+                    type="button"
+                    onClick={onNavigateToAgents}
+                    className="sub7-btn w-full px-3 py-1.5 text-xs font-medium cursor-pointer"
+                  >
+                    {mode === 'nat-relay'
+                      ? 'Configure & Download agent-nat.mjs →'
+                      : 'Configure & Download desktop-host.mjs →'}
+                  </button>
+                )}
+              </div>
             </div>
 
             {/* Host System Audio (Web Audio API + Audio-Only Build) */}
-            <div className="rounded-lg border border-zinc-800 bg-[#0B0C0F]/90 p-3 space-y-2.5 backdrop-blur-sm">
-              <div className="flex items-center justify-between gap-2">
+            <div className="sub7-panel overflow-hidden">
+              <div className="sub7-titlebar flex items-center justify-between gap-2 px-3 py-2">
                 <div className="flex items-center gap-2">
                   {audioEnabled ? (
-                    <Volume2 className="h-4 w-4 text-emerald-400" />
+                    <Volume2 className="h-4 w-4 text-[#7dd3fc]" />
                   ) : (
-                    <VolumeX className="h-4 w-4 text-zinc-400" />
+                    <VolumeX className="h-4 w-4 text-zinc-200" />
                   )}
-                  <h2 className="text-sm font-semibold text-zinc-100">Host System Audio</h2>
+                  <h2 className="text-sm font-semibold text-white">Host System Audio</h2>
                 </div>
                 <span
                   className={`font-mono text-[11px] font-semibold ${
                     audioEnabled && hostAudioStreaming
-                      ? 'text-emerald-400'
+                      ? 'text-[#7dd3fc]'
                       : audioEnabled
                         ? 'text-amber-300'
-                        : 'text-zinc-500'
+                        : 'text-zinc-300'
                   }`}
                 >
                   {audioEnabled ? (hostAudioStreaming ? 'PLAYING' : 'LISTENING') : 'MUTED'}
                 </span>
               </div>
 
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.currentTarget.blur();
-                    void toggleAudio();
-                  }}
-                  disabled={wsState !== 'connected'}
-                  className={`inline-flex items-center gap-1.5 rounded border px-2.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40 ${
-                    audioEnabled
-                      ? 'border-emerald-400 bg-emerald-500 text-zinc-950'
-                      : 'border-zinc-700 bg-[#050507] text-zinc-200 hover:border-emerald-500/60'
-                  }`}
-                >
-                  {audioEnabled ? <Volume2 className="h-3.5 w-3.5" /> : <VolumeX className="h-3.5 w-3.5" />}
-                  <span>{audioEnabled ? 'Audio Stream: ON' : 'Enable Web Audio'}</span>
-                </button>
-
-                <div className="flex-1 space-y-1">
-                  <div className="flex justify-between font-mono text-[10px] text-zinc-400">
-                    <span>Gain {audioVolume}%</span>
-                    <span>{audioKbps > 0 ? `${audioKbps} kbps` : audioCapable ? '0x02 PCM' : 'Standby'}</span>
-                  </div>
-                  <input
-                    type="range"
-                    aria-label="Remote audio volume"
-                    min={0}
-                    max={100}
-                    value={audioVolume}
-                    onChange={(e) => setAudioVolume(Number(e.target.value))}
-                    className="w-full h-1.5 accent-emerald-500 cursor-pointer"
-                  />
-                </div>
-              </div>
-
-              {/* Live RMS Meter */}
-              <div className="space-y-1">
-                <div className="h-1.5 w-full overflow-hidden rounded bg-[#050507] border border-zinc-800">
-                  <div
-                    style={{ width: `${audioEnabled ? audioLevel : 0}%` }}
-                    className="h-full bg-emerald-400 transition-all duration-75"
-                  />
-                </div>
-                <div className="flex items-center justify-between text-[11px] text-zinc-400">
-                  <span className="truncate font-mono">{audioFormatLabel}</span>
+              <div className="bg-black p-3 space-y-2.5">
+                <div className="flex items-center gap-2">
                   <button
                     type="button"
-                    onClick={handleDownloadAudioAgent}
-                    className="font-mono text-emerald-400 hover:text-emerald-300 underline whitespace-nowrap shrink-0 cursor-pointer"
+                    onClick={(e) => {
+                      e.currentTarget.blur();
+                      void toggleAudio();
+                    }}
+                    disabled={wsState !== 'connected'}
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40 ${
+                      audioEnabled ? 'sub7-btn-active' : 'sub7-btn'
+                    }`}
                   >
-                    audio-host.mjs
+                    {audioEnabled ? <Volume2 className="h-3.5 w-3.5" /> : <VolumeX className="h-3.5 w-3.5" />}
+                    <span>{audioEnabled ? 'Audio Stream: ON' : 'Enable Web Audio'}</span>
                   </button>
+
+                  <div className="flex-1 space-y-1">
+                    <div className="flex justify-between font-mono text-[10px] text-zinc-300">
+                      <span>Gain {audioVolume}%</span>
+                      <span>{audioKbps > 0 ? `${audioKbps} kbps` : audioCapable ? '0x02 PCM' : 'Standby'}</span>
+                    </div>
+                    <input
+                      type="range"
+                      aria-label="Remote audio volume"
+                      min={0}
+                      max={100}
+                      value={audioVolume}
+                      onChange={(e) => setAudioVolume(Number(e.target.value))}
+                      className="w-full h-1.5 accent-[#737dff] cursor-pointer"
+                    />
+                  </div>
+                </div>
+
+                {/* Live RMS Meter */}
+                <div className="space-y-1">
+                  <div className="sub7-well h-2 w-full overflow-hidden">
+                    <div
+                      style={{ width: `${audioEnabled ? audioLevel : 0}%` }}
+                      className="h-full bg-[#38bdf8] transition-all duration-75"
+                    />
+                  </div>
+                  <div className="flex items-center justify-between text-[11px] text-zinc-400">
+                    <span className="truncate font-mono">{audioFormatLabel}</span>
+                    <button
+                      type="button"
+                      onClick={handleDownloadAudioAgent}
+                      className="font-mono text-[#38bdf8] hover:text-[#7dd3fc] underline whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      audio-host.mjs
+                    </button>
+                  </div>
                 </div>
               </div>
             </div>
 
             {/* Real-Time Network Latency (Ping) Monitor */}
-            <div className="rounded-lg border border-zinc-800 bg-[#0B0C0F]/90 p-3 space-y-2.5 backdrop-blur-sm">
-              <div className="flex items-center justify-between gap-2">
+            <div className="sub7-panel overflow-hidden">
+              <div className="sub7-titlebar flex items-center justify-between gap-2 px-3 py-2">
                 <div className="flex items-center gap-2">
                   <Activity className={`h-4 w-4 ${latencyStats.tier.textClass}`} />
-                  <h2 className="text-sm font-semibold text-zinc-100">Network Latency (Ping)</h2>
+                  <h2 className="text-sm font-semibold text-white">Network Latency (Ping)</h2>
                 </div>
                 <div className="flex items-center gap-2">
                   <span className={`font-mono text-[11px] font-semibold ${latencyStats.tier.textClass}`}>
@@ -1773,149 +1769,148 @@ export function LiveStudioView({
                       sendPing();
                     }}
                     disabled={wsState !== 'connected'}
-                    className="rounded border border-zinc-700 bg-[#050507] px-2 py-0.5 font-mono text-[11px] text-zinc-300 hover:border-emerald-500/60 hover:text-emerald-300 disabled:opacity-40 cursor-pointer"
+                    className="sub7-btn px-2 py-0.5 font-mono text-[11px] disabled:opacity-40 cursor-pointer"
                   >
                     Ping
                   </button>
                 </div>
               </div>
 
-              {/* Rolling 32-sample RTT Bar Chart */}
-              <div className="rounded border border-zinc-800/90 bg-[#050507] p-2 space-y-1">
-                <div className="flex items-center justify-between font-mono text-[10px] text-zinc-500">
-                  <span>1s probe · {latencyHistory.length}/{MAX_PING_HISTORY} samples</span>
-                  <span>0–{latencyStats.scaleCeiling} ms</span>
-                </div>
-                <svg
-                  viewBox="0 0 320 64"
-                  className="h-16 w-full overflow-visible"
-                  role="img"
-                  aria-label="Real-time WebSocket ping latency history"
-                >
-                  {/* 50ms & 120ms reference lines */}
-                  {[50, 120].map((refMs) => {
-                    if (refMs >= latencyStats.scaleCeiling) return null;
-                    const y = 64 - (refMs / latencyStats.scaleCeiling) * 60;
-                    return (
-                      <line
-                        key={refMs}
-                        x1={0}
-                        y1={y}
-                        x2={320}
-                        y2={y}
-                        stroke={refMs === 50 ? 'rgba(16,185,129,0.22)' : 'rgba(245,158,11,0.24)'}
-                        strokeDasharray="3 3"
-                        strokeWidth={1}
-                      />
-                    );
-                  })}
-
-                  {Array.from({ length: MAX_PING_HISTORY }).map((_, idx) => {
-                    const offset = MAX_PING_HISTORY - latencyHistory.length;
-                    const sample = idx >= offset ? latencyHistory[idx - offset] : null;
-                    const x = idx * 10 + 1;
-                    if (!sample) {
+              <div className="bg-black p-3 space-y-2.5">
+                {/* Rolling 32-sample RTT Bar Chart */}
+                <div className="sub7-well p-2 space-y-1">
+                  <div className="flex items-center justify-between font-mono text-[10px] text-zinc-400">
+                    <span>1s probe · {latencyHistory.length}/{MAX_PING_HISTORY} samples</span>
+                    <span>0–{latencyStats.scaleCeiling} ms</span>
+                  </div>
+                  <svg
+                    viewBox="0 0 320 64"
+                    className="h-16 w-full overflow-visible"
+                    role="img"
+                    aria-label="Real-time WebSocket ping latency history"
+                  >
+                    {/* 50ms & 120ms reference lines */}
+                    {[50, 120].map((refMs) => {
+                      if (refMs >= latencyStats.scaleCeiling) return null;
+                      const y = 64 - (refMs / latencyStats.scaleCeiling) * 60;
                       return (
-                        <rect
-                          key={idx}
-                          x={x}
-                          y={60}
-                          width={7}
-                          height={4}
-                          rx={1}
-                          fill="rgba(63,63,70,0.45)"
+                        <line
+                          key={refMs}
+                          x1={0}
+                          y1={y}
+                          x2={320}
+                          y2={y}
+                          stroke={refMs === 50 ? 'rgba(56,189,248,0.28)' : 'rgba(245,158,11,0.28)'}
+                          strokeDasharray="3 3"
+                          strokeWidth={1}
                         />
                       );
-                    }
-                    if (sample.rtt === null) {
+                    })}
+
+                    {Array.from({ length: MAX_PING_HISTORY }).map((_, idx) => {
+                      const offset = MAX_PING_HISTORY - latencyHistory.length;
+                      const sample = idx >= offset ? latencyHistory[idx - offset] : null;
+                      const x = idx * 10 + 1;
+                      if (!sample) {
+                        return (
+                          <rect
+                            key={idx}
+                            x={x}
+                            y={60}
+                            width={7}
+                            height={4}
+                            fill="rgba(127,135,148,0.35)"
+                          />
+                        );
+                      }
+                      if (sample.rtt === null) {
+                        return (
+                          <rect
+                            key={sample.id}
+                            x={x}
+                            y={8}
+                            width={7}
+                            height={56}
+                            fill="rgba(244,63,94,0.75)"
+                          />
+                        );
+                      }
+                      const clamped = Math.min(sample.rtt, latencyStats.scaleCeiling);
+                      const barHeight = Math.max(4, (clamped / latencyStats.scaleCeiling) * 60);
+                      const y = 64 - barHeight;
+                      const fill =
+                        sample.rtt <= 45
+                          ? '#10b981'
+                          : sample.rtt <= 95
+                            ? '#38bdf8'
+                            : sample.rtt <= 180
+                              ? '#f59e0b'
+                              : '#ef4444';
                       return (
                         <rect
                           key={sample.id}
                           x={x}
-                          y={8}
+                          y={y}
                           width={7}
-                          height={56}
-                          rx={1}
-                          fill="rgba(244,63,94,0.65)"
-                        />
+                          height={barHeight}
+                          fill={fill}
+                        >
+                          <title>{`${sample.rtt} ms`}</title>
+                        </rect>
                       );
-                    }
-                    const clamped = Math.min(sample.rtt, latencyStats.scaleCeiling);
-                    const barHeight = Math.max(4, (clamped / latencyStats.scaleCeiling) * 60);
-                    const y = 64 - barHeight;
-                    const fill =
-                      sample.rtt <= 45
-                        ? '#10b981'
-                        : sample.rtt <= 95
-                          ? '#34d399'
-                          : sample.rtt <= 180
-                            ? '#f59e0b'
-                            : '#f43f5e';
-                    return (
-                      <rect
-                        key={sample.id}
-                        x={x}
-                        y={y}
-                        width={7}
-                        height={barHeight}
-                        rx={1}
-                        fill={fill}
-                      >
-                        <title>{`${sample.rtt} ms`}</title>
-                      </rect>
-                    );
-                  })}
-                </svg>
-              </div>
+                    })}
+                  </svg>
+                </div>
 
-              <div className="grid grid-cols-4 gap-1.5 font-mono tabular-nums">
-                <div className="rounded border border-zinc-800 bg-[#050507] px-2 py-1.5">
-                  <div className="text-[10px] text-zinc-500">CURRENT</div>
-                  <div className={`text-xs font-semibold ${latencyStats.tier.textClass}`}>
-                    {rttMs !== null ? `${rttMs} ms` : '—'}
+                <div className="grid grid-cols-4 gap-1.5 font-mono tabular-nums">
+                  <div className="sub7-well px-2 py-1.5">
+                    <div className="text-[10px] text-zinc-400">CURRENT</div>
+                    <div className={`text-xs font-semibold ${latencyStats.tier.textClass}`}>
+                      {rttMs !== null ? `${rttMs} ms` : '—'}
+                    </div>
+                  </div>
+                  <div className="sub7-well px-2 py-1.5">
+                    <div className="text-[10px] text-zinc-400">AVG</div>
+                    <div className="text-xs font-semibold text-white">
+                      {latencyStats.avg !== null ? `${latencyStats.avg} ms` : '—'}
+                    </div>
+                  </div>
+                  <div className="sub7-well px-2 py-1.5">
+                    <div className="text-[10px] text-zinc-400">JITTER</div>
+                    <div className="text-xs font-semibold text-white">
+                      {latencyStats.jitter !== null ? `${latencyStats.jitter} ms` : '—'}
+                    </div>
+                  </div>
+                  <div className="sub7-well px-2 py-1.5">
+                    <div className="text-[10px] text-zinc-400">MIN / MAX</div>
+                    <div className="text-xs font-semibold text-white">
+                      {latencyStats.min !== null && latencyStats.max !== null
+                        ? `${latencyStats.min}/${latencyStats.max}`
+                        : '—'}
+                    </div>
                   </div>
                 </div>
-                <div className="rounded border border-zinc-800 bg-[#050507] px-2 py-1.5">
-                  <div className="text-[10px] text-zinc-500">AVG</div>
-                  <div className="text-xs font-semibold text-zinc-200">
-                    {latencyStats.avg !== null ? `${latencyStats.avg} ms` : '—'}
-                  </div>
-                </div>
-                <div className="rounded border border-zinc-800 bg-[#050507] px-2 py-1.5">
-                  <div className="text-[10px] text-zinc-500">JITTER</div>
-                  <div className="text-xs font-semibold text-zinc-200">
-                    {latencyStats.jitter !== null ? `${latencyStats.jitter} ms` : '—'}
-                  </div>
-                </div>
-                <div className="rounded border border-zinc-800 bg-[#050507] px-2 py-1.5">
-                  <div className="text-[10px] text-zinc-500">MIN / MAX</div>
-                  <div className="text-xs font-semibold text-zinc-200">
-                    {latencyStats.min !== null && latencyStats.max !== null
-                      ? `${latencyStats.min}/${latencyStats.max}`
-                      : '—'}
-                  </div>
-                </div>
-              </div>
 
-              <div className="flex items-center justify-between gap-2 text-[11px] text-zinc-400">
-                <span className="truncate">{latencyStats.tier.summary}</span>
-                <span className="font-mono tabular-nums shrink-0 text-zinc-500">
-                  Loss {latencyStats.lossPct}%
-                </span>
+                <div className="flex items-center justify-between gap-2 text-[11px] text-zinc-400">
+                  <span className="truncate">{latencyStats.tier.summary}</span>
+                  <span className="font-mono tabular-nums shrink-0 text-zinc-400">
+                    Loss {latencyStats.lossPct}%
+                  </span>
+                </div>
               </div>
             </div>
 
             {/* Host Diagnostics (CPU & Memory — Inactive by Default) */}
-            <div className="rounded-lg border border-zinc-800 bg-[#0B0C0F]/90 p-3 space-y-2.5 backdrop-blur-sm">
-              <div className="flex items-center justify-between gap-2">
+            <div className="sub7-panel overflow-hidden">
+              <div className="sub7-titlebar flex items-center justify-between gap-2 px-3 py-2">
                 <div className="flex items-center gap-2">
-                  <Cpu className={`h-4 w-4 ${diagnosticsEnabled ? 'text-emerald-400' : 'text-zinc-500'}`} />
-                  <h2 className="text-sm font-semibold text-zinc-100">Host Diagnostics</h2>
+                  <Cpu className={`h-4 w-4 ${diagnosticsEnabled ? 'text-[#7dd3fc]' : 'text-zinc-300'}`} />
+                  <h2 className="text-sm font-semibold text-white">Host Diagnostics</h2>
                 </div>
                 <div className="flex items-center gap-1.5">
                   <span
                     className={`font-mono text-[11px] font-semibold ${
-                      diagnosticsEnabled && hostConnected ? 'text-emerald-400' : 'text-zinc-500'
+                      diagnosticsEnabled && hostConnected ? 'text-[#7dd3fc]' : 'text-zinc-300'
                     }`}
                   >
                     {diagnosticsEnabled ? (hostConnected ? 'POLL 1.5s' : 'WAIT HOST') : 'OFF'}
@@ -1928,7 +1923,7 @@ export function LiveStudioView({
                         requestHostStats();
                       }}
                       disabled={wsState !== 'connected' || !hostConnected}
-                      className="rounded border border-zinc-700 bg-[#050507] px-1.5 py-0.5 font-mono text-[11px] text-zinc-300 hover:border-emerald-500/60 hover:text-emerald-300 disabled:opacity-40 cursor-pointer"
+                      className="sub7-btn px-1.5 py-0.5 font-mono text-[11px] disabled:opacity-40 cursor-pointer"
                     >
                       Pull
                     </button>
@@ -1939,10 +1934,8 @@ export function LiveStudioView({
                       e.currentTarget.blur();
                       setDiagnosticsEnabled((prev) => !prev);
                     }}
-                    className={`rounded border px-2 py-0.5 font-mono text-[11px] font-semibold transition-colors cursor-pointer ${
-                      diagnosticsEnabled
-                        ? 'border-emerald-400 bg-emerald-500 text-zinc-950'
-                        : 'border-zinc-700 bg-[#050507] text-zinc-300 hover:border-emerald-500/60 hover:text-emerald-300'
+                    className={`px-2 py-0.5 font-mono text-[11px] font-semibold cursor-pointer ${
+                      diagnosticsEnabled ? 'sub7-btn-active' : 'sub7-btn'
                     }`}
                   >
                     {diagnosticsEnabled ? 'Disable' : 'Enable'}
@@ -1950,271 +1943,278 @@ export function LiveStudioView({
                 </div>
               </div>
 
-              {!diagnosticsEnabled ? (
-                <p className="text-[11px] leading-relaxed text-zinc-500">
-                  Options inactive by default — zero host telemetry packets are requested until you click{' '}
-                  <span className="font-mono text-zinc-300">Enable</span>.
-                </p>
-              ) : !hostConnected ? (
-                <p className="font-mono text-[11px] text-zinc-500 py-1">
-                  Waiting for connected host agent to answer <span className="text-zinc-300">host:stats-request</span>…
-                </p>
-              ) : !hostStats ? (
-                <p className="font-mono text-[11px] text-zinc-400 py-1">
-                  Requesting host CPU &amp; memory telemetry…
-                </p>
-              ) : (
-                <div className="space-y-2.5">
-                  {/* CPU Meter + 20-sample Sparkline */}
-                  <div className="rounded border border-zinc-800/90 bg-[#050507] p-2 space-y-1.5">
-                    <div className="flex items-center justify-between font-mono text-[11px] tabular-nums">
-                      <span className="text-zinc-400">CPU ({hostStats.cpuCores} cores)</span>
-                      <span
-                        className={`font-semibold ${
-                          hostStats.cpuPercent >= 85
-                            ? 'text-rose-400'
-                            : hostStats.cpuPercent >= 60
-                              ? 'text-amber-400'
-                              : 'text-emerald-400'
-                        }`}
-                      >
-                        {hostStats.cpuPercent.toFixed(1)}% · load {hostStats.loadAvg1m.toFixed(2)}
-                      </span>
+              <div className="bg-black p-3">
+                {!diagnosticsEnabled ? (
+                  <p className="text-[11px] leading-relaxed text-zinc-400">
+                    Options inactive by default — zero host telemetry packets are requested until you click{' '}
+                    <span className="font-mono text-[#38bdf8]">Enable</span>.
+                  </p>
+                ) : !hostConnected ? (
+                  <p className="font-mono text-[11px] text-zinc-400 py-1">
+                    Waiting for connected host agent to answer <span className="text-[#38bdf8]">host:stats-request</span>…
+                  </p>
+                ) : !hostStats ? (
+                  <p className="font-mono text-[11px] text-zinc-300 py-1">
+                    Requesting host CPU &amp; memory telemetry…
+                  </p>
+                ) : (
+                  <div className="space-y-2.5">
+                    {/* CPU Meter + 20-sample Sparkline */}
+                    <div className="sub7-well p-2 space-y-1.5">
+                      <div className="flex items-center justify-between font-mono text-[11px] tabular-nums">
+                        <span className="text-zinc-300">CPU ({hostStats.cpuCores} cores)</span>
+                        <span
+                          className={`font-semibold ${
+                            hostStats.cpuPercent >= 85
+                              ? 'text-rose-400'
+                              : hostStats.cpuPercent >= 60
+                                ? 'text-amber-300'
+                                : 'text-[#38bdf8]'
+                          }`}
+                        >
+                          {hostStats.cpuPercent.toFixed(1)}% · load {hostStats.loadAvg1m.toFixed(2)}
+                        </span>
+                      </div>
+                      <div className="h-1.5 w-full overflow-hidden border border-[#7f8794]/40 bg-black">
+                        <div
+                          style={{ width: `${Math.min(100, hostStats.cpuPercent)}%` }}
+                          className={`h-full transition-all duration-200 ${
+                            hostStats.cpuPercent >= 85
+                              ? 'bg-rose-500'
+                              : hostStats.cpuPercent >= 60
+                                ? 'bg-amber-400'
+                                : 'bg-[#38bdf8]'
+                          }`}
+                        />
+                      </div>
+                      <div className="flex h-7 items-end gap-1 pt-1" aria-label="Host CPU usage history">
+                        {Array.from({ length: 20 }).map((_, idx) => {
+                          const offset = 20 - cpuHistory.length;
+                          const val = idx >= offset ? cpuHistory[idx - offset] : null;
+                          if (val === null) {
+                            return <div key={idx} className="h-1 flex-1 bg-zinc-800" />;
+                          }
+                          const hPct = Math.max(10, Math.min(100, Math.round(val)));
+                          const barColor =
+                            val >= 85 ? 'bg-rose-500' : val >= 60 ? 'bg-amber-400' : 'bg-[#38bdf8]';
+                          return (
+                            <div
+                              key={idx}
+                              title={`${val.toFixed(1)}%`}
+                              style={{ height: `${hPct}%` }}
+                              className={`flex-1 ${barColor}`}
+                            />
+                          );
+                        })}
+                      </div>
+                      <div className="truncate font-mono text-[10px] text-zinc-400">{hostStats.cpuModel}</div>
                     </div>
-                    <div className="h-1.5 w-full overflow-hidden rounded bg-zinc-900">
-                      <div
-                        style={{ width: `${Math.min(100, hostStats.cpuPercent)}%` }}
-                        className={`h-full transition-all duration-200 ${
-                          hostStats.cpuPercent >= 85
-                            ? 'bg-rose-500'
-                            : hostStats.cpuPercent >= 60
-                              ? 'bg-amber-400'
-                              : 'bg-emerald-400'
-                        }`}
-                      />
-                    </div>
-                    <div className="flex h-7 items-end gap-1 pt-1" aria-label="Host CPU usage history">
-                      {Array.from({ length: 20 }).map((_, idx) => {
-                        const offset = 20 - cpuHistory.length;
-                        const val = idx >= offset ? cpuHistory[idx - offset] : null;
-                        if (val === null) {
-                          return <div key={idx} className="h-1 flex-1 rounded-xs bg-zinc-800/60" />;
-                        }
-                        const hPct = Math.max(10, Math.min(100, Math.round(val)));
-                        const barColor =
-                          val >= 85 ? 'bg-rose-500' : val >= 60 ? 'bg-amber-400' : 'bg-emerald-400';
-                        return (
-                          <div
-                            key={idx}
-                            title={`${val.toFixed(1)}%`}
-                            style={{ height: `${hPct}%` }}
-                            className={`flex-1 rounded-xs ${barColor}`}
-                          />
-                        );
-                      })}
-                    </div>
-                    <div className="truncate font-mono text-[10px] text-zinc-500">{hostStats.cpuModel}</div>
-                  </div>
 
-                  {/* Memory Meter */}
-                  <div className="rounded border border-zinc-800/90 bg-[#050507] p-2 space-y-1.5">
-                    <div className="flex items-center justify-between font-mono text-[11px] tabular-nums">
-                      <span className="text-zinc-400">SYSTEM RAM</span>
-                      <span className="font-semibold text-zinc-200">
-                        {(hostStats.memUsedMb / 1024).toFixed(1)} / {(hostStats.memTotalMb / 1024).toFixed(1)} GB (
-                        {hostStats.memPercent.toFixed(1)}%)
-                      </span>
-                    </div>
-                    <div className="h-1.5 w-full overflow-hidden rounded bg-zinc-900">
-                      <div
-                        style={{ width: `${Math.min(100, hostStats.memPercent)}%` }}
-                        className={`h-full transition-all duration-200 ${
-                          hostStats.memPercent >= 88
-                            ? 'bg-rose-500'
-                            : hostStats.memPercent >= 70
-                              ? 'bg-amber-400'
-                              : 'bg-emerald-400'
-                        }`}
-                      />
-                    </div>
-                  </div>
-
-                  {/* Node RSS & Uptime Grid */}
-                  <div className="grid grid-cols-3 gap-1.5 font-mono tabular-nums">
-                    <div className="rounded border border-zinc-800 bg-[#050507] px-2 py-1.5">
-                      <div className="text-[10px] text-zinc-500">NODE RSS</div>
-                      <div className="text-xs font-semibold text-zinc-200">{hostStats.processRssMb} MB</div>
-                    </div>
-                    <div className="rounded border border-zinc-800 bg-[#050507] px-2 py-1.5">
-                      <div className="text-[10px] text-zinc-500">OS UPTIME</div>
-                      <div className="text-xs font-semibold text-zinc-200">
-                        {hostStats.uptimeSec >= 3600
-                          ? `${Math.floor(hostStats.uptimeSec / 3600)}h ${Math.floor((hostStats.uptimeSec % 3600) / 60)}m`
-                          : `${Math.floor(hostStats.uptimeSec / 60)}m ${hostStats.uptimeSec % 60}s`}
+                    {/* Memory Meter */}
+                    <div className="sub7-well p-2 space-y-1.5">
+                      <div className="flex items-center justify-between font-mono text-[11px] tabular-nums">
+                        <span className="text-zinc-300">SYSTEM RAM</span>
+                        <span className="font-semibold text-white">
+                          {(hostStats.memUsedMb / 1024).toFixed(1)} / {(hostStats.memTotalMb / 1024).toFixed(1)} GB (
+                          {hostStats.memPercent.toFixed(1)}%)
+                        </span>
+                      </div>
+                      <div className="h-1.5 w-full overflow-hidden border border-[#7f8794]/40 bg-black">
+                        <div
+                          style={{ width: `${Math.min(100, hostStats.memPercent)}%` }}
+                          className={`h-full transition-all duration-200 ${
+                            hostStats.memPercent >= 88
+                              ? 'bg-rose-500'
+                              : hostStats.memPercent >= 70
+                                ? 'bg-amber-400'
+                                : 'bg-[#737dff]'
+                          }`}
+                        />
                       </div>
                     </div>
-                    <div className="rounded border border-zinc-800 bg-[#050507] px-2 py-1.5">
-                      <div className="text-[10px] text-zinc-500">HOST</div>
-                      <div className="truncate text-xs font-semibold text-zinc-200" title={hostStats.hostname}>
-                        {hostStats.hostname}
+
+                    {/* Node RSS & Uptime Grid */}
+                    <div className="grid grid-cols-3 gap-1.5 font-mono tabular-nums">
+                      <div className="sub7-well px-2 py-1.5">
+                        <div className="text-[10px] text-zinc-400">NODE RSS</div>
+                        <div className="text-xs font-semibold text-white">{hostStats.processRssMb} MB</div>
+                      </div>
+                      <div className="sub7-well px-2 py-1.5">
+                        <div className="text-[10px] text-zinc-400">OS UPTIME</div>
+                        <div className="text-xs font-semibold text-white">
+                          {hostStats.uptimeSec >= 3600
+                            ? `${Math.floor(hostStats.uptimeSec / 3600)}h ${Math.floor((hostStats.uptimeSec % 3600) / 60)}m`
+                            : `${Math.floor(hostStats.uptimeSec / 60)}m ${hostStats.uptimeSec % 60}s`}
+                        </div>
+                      </div>
+                      <div className="sub7-well px-2 py-1.5">
+                        <div className="text-[10px] text-zinc-400">HOST</div>
+                        <div className="truncate text-xs font-semibold text-white" title={hostStats.hostname}>
+                          {hostStats.hostname}
+                        </div>
                       </div>
                     </div>
                   </div>
-                </div>
-              )}
+                )}
+              </div>
             </div>
 
-            {/* Native Windows API Remote Controls (koffi FFI on Windows Host) */}
-            <div className="rounded-lg border border-zinc-800 bg-[#0B0C0F]/90 p-3 space-y-2.5 backdrop-blur-sm">
-              <div className="flex items-center justify-between gap-2">
-                <h2 className="text-sm font-semibold text-zinc-100">Native Windows API Controls</h2>
-                <span className="font-mono text-[11px] text-emerald-400">koffi DLL FFI</span>
-              </div>
-              <p className="text-[11px] leading-relaxed text-zinc-400">
-                Node.js executes Win32 DLL calls directly on the Windows host (<code className="text-zinc-200">winmm.dll</code>,{' '}
-                <code className="text-zinc-200">user32.dll</code>, <code className="text-zinc-200">kernel32.dll</code>).
-              </p>
-
-              <div className="grid grid-cols-2 gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => sendWinApiCommand('cd:open')}
-                  className="inline-flex items-center justify-center gap-1.5 rounded border border-zinc-700 bg-[#050507] px-2 py-1.5 text-xs text-zinc-200 hover:border-emerald-500/60 hover:text-emerald-300 cursor-pointer"
-                >
-                  <Disc className="h-3.5 w-3.5 text-emerald-400" />
-                  <span>Open CD Tray</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => sendWinApiCommand('cd:close')}
-                  className="inline-flex items-center justify-center gap-1.5 rounded border border-zinc-700 bg-[#050507] px-2 py-1.5 text-xs text-zinc-200 hover:border-emerald-500/60 hover:text-emerald-300 cursor-pointer"
-                >
-                  <Disc className="h-3.5 w-3.5 text-zinc-400" />
-                  <span>Close CD Tray</span>
-                </button>
+            {/* Native Windows API Remote Controls — classic Sub7 "fun manager" cyan wireframe grid */}
+            <div className="sub7-panel overflow-hidden">
+              <div className="sub7-titlebar flex items-center justify-between gap-2 px-3 py-2">
+                <h2 className="text-sm font-semibold text-white">Native Windows API Controls</h2>
+                <span className="font-mono text-[11px] text-[#7dd3fc]">koffi DLL FFI</span>
               </div>
 
-              <div className="grid grid-cols-4 gap-1.5">
-                {([
-                  ['screen:rotate-0', '0°'],
-                  ['screen:rotate-90', '90°'],
-                  ['screen:rotate-180', '180°'],
-                  ['screen:rotate-270', '270°'],
-                ] as const).map(([cmd, label]) => (
+              <div className="bg-black p-3 space-y-2.5">
+                <p className="text-[11px] leading-relaxed text-zinc-300">
+                  Node.js executes Win32 DLL calls directly on the Windows host (<code className="text-[#38bdf8]">winmm.dll</code>,{' '}
+                  <code className="text-[#38bdf8]">user32.dll</code>, <code className="text-[#38bdf8]">kernel32.dll</code>).
+                </p>
+
+                <div className="grid grid-cols-2 gap-1.5">
                   <button
-                    key={cmd}
                     type="button"
-                    onClick={() => sendWinApiCommand(cmd)}
-                    className="inline-flex items-center justify-center gap-1 rounded border border-zinc-700 bg-[#050507] px-2 py-1.5 font-mono text-xs text-zinc-200 hover:border-emerald-500/60 hover:text-emerald-300 cursor-pointer"
+                    onClick={() => sendWinApiCommand('cd:open')}
+                    className="sub7-nav-btn inline-flex items-center justify-center gap-1.5 px-2 py-1.5 text-xs cursor-pointer"
                   >
-                    <RotateCw className="h-3 w-3 text-emerald-400" />
-                    <span>{label}</span>
+                    <Disc className="h-3.5 w-3.5" />
+                    <span>Open CD Tray</span>
                   </button>
-                ))}
-              </div>
-
-              <div className="grid grid-cols-4 gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => sendWinApiCommand('win:lock')}
-                  className="inline-flex items-center justify-center gap-1 rounded border border-zinc-700 bg-[#050507] px-2 py-1.5 text-[11px] text-zinc-200 hover:border-emerald-500/60 cursor-pointer"
-                >
-                  <Lock className="h-3 w-3 text-emerald-400" />
-                  <span>Lock</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => sendWinApiCommand('win:monitor-off')}
-                  className="inline-flex items-center justify-center gap-1 rounded border border-zinc-700 bg-[#050507] px-2 py-1.5 text-[11px] text-zinc-200 hover:border-emerald-500/60 cursor-pointer"
-                >
-                  <Power className="h-3 w-3 text-amber-400" />
-                  <span>Sleep</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => sendWinApiCommand('win:mute')}
-                  className="inline-flex items-center justify-center gap-1 rounded border border-zinc-700 bg-[#050507] px-2 py-1.5 text-[11px] text-zinc-200 hover:border-emerald-500/60 cursor-pointer"
-                >
-                  <VolumeX className="h-3 w-3 text-emerald-400" />
-                  <span>Mute</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => sendWinApiCommand('win:beep')}
-                  className="inline-flex items-center justify-center gap-1 rounded border border-zinc-700 bg-[#050507] px-2 py-1.5 text-[11px] text-zinc-200 hover:border-emerald-500/60 cursor-pointer"
-                >
-                  <Bell className="h-3 w-3 text-emerald-400" />
-                  <span>Beep</span>
-                </button>
-              </div>
-
-              {winApiFeedback && (
-                <div
-                  className={`rounded border px-2.5 py-1.5 font-mono text-[11px] ${
-                    winApiFeedback.ok
-                      ? 'border-emerald-500/40 bg-emerald-950/30 text-emerald-300'
-                      : 'border-amber-500/40 bg-amber-950/30 text-amber-200'
-                  }`}
-                >
-                  {winApiFeedback.text}
+                  <button
+                    type="button"
+                    onClick={() => sendWinApiCommand('cd:close')}
+                    className="sub7-nav-btn inline-flex items-center justify-center gap-1.5 px-2 py-1.5 text-xs cursor-pointer"
+                  >
+                    <Disc className="h-3.5 w-3.5" />
+                    <span>Close CD Tray</span>
+                  </button>
                 </div>
-              )}
+
+                <div className="grid grid-cols-4 gap-1.5">
+                  {([
+                    ['screen:rotate-0', '0°'],
+                    ['screen:rotate-90', '90°'],
+                    ['screen:rotate-180', '180°'],
+                    ['screen:rotate-270', '270°'],
+                  ] as const).map(([cmd, label]) => (
+                    <button
+                      key={cmd}
+                      type="button"
+                      onClick={() => sendWinApiCommand(cmd)}
+                      className="sub7-nav-btn inline-flex items-center justify-center gap-1 px-2 py-1.5 font-mono text-xs cursor-pointer"
+                    >
+                      <RotateCw className="h-3 w-3" />
+                      <span>{label}</span>
+                    </button>
+                  ))}
+                </div>
+
+                <div className="grid grid-cols-4 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => sendWinApiCommand('win:lock')}
+                    className="sub7-nav-btn inline-flex items-center justify-center gap-1 px-2 py-1.5 text-[11px] cursor-pointer"
+                  >
+                    <Lock className="h-3 w-3" />
+                    <span>Lock</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => sendWinApiCommand('win:monitor-off')}
+                    className="sub7-nav-btn inline-flex items-center justify-center gap-1 px-2 py-1.5 text-[11px] cursor-pointer"
+                  >
+                    <Power className="h-3 w-3" />
+                    <span>Sleep</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => sendWinApiCommand('win:mute')}
+                    className="sub7-nav-btn inline-flex items-center justify-center gap-1 px-2 py-1.5 text-[11px] cursor-pointer"
+                  >
+                    <VolumeX className="h-3 w-3" />
+                    <span>Mute</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => sendWinApiCommand('win:beep')}
+                    className="sub7-nav-btn inline-flex items-center justify-center gap-1 px-2 py-1.5 text-[11px] cursor-pointer"
+                  >
+                    <Bell className="h-3 w-3" />
+                    <span>Beep</span>
+                  </button>
+                </div>
+
+                {winApiFeedback && (
+                  <div
+                    className={`sub7-well px-2.5 py-1.5 font-mono text-[11px] ${
+                      winApiFeedback.ok
+                        ? 'border-[#38bdf8] text-[#7dd3fc]'
+                        : 'border-amber-400 text-amber-200'
+                    }`}
+                  >
+                    {winApiFeedback.text}
+                  </div>
+                )}
+              </div>
             </div>
 
-            <div className="rounded-lg border border-zinc-800 bg-[#0B0C0F]/90 p-3 space-y-2.5 backdrop-blur-sm">
-              <div className="flex items-center justify-between">
-                <h2 className="text-sm font-semibold text-zinc-100">Active Remote PC Sessions</h2>
+            <div className="sub7-panel overflow-hidden">
+              <div className="sub7-titlebar flex items-center justify-between px-3 py-2">
+                <h2 className="text-sm font-semibold text-white">Active Remote PC Sessions</h2>
                 <button
                   type="button"
                   onClick={() => void fetchSessions()}
-                  className="inline-flex items-center gap-1 text-xs text-zinc-400 hover:text-zinc-200 cursor-pointer"
+                  className="sub7-btn inline-flex items-center gap-1 px-2 py-0.5 text-xs cursor-pointer"
                 >
-                  <RefreshCw className={`h-3.5 w-3.5 ${loadingSessions ? 'animate-spin' : ''}`} />
+                  <RefreshCw className={`h-3 w-3 ${loadingSessions ? 'animate-spin' : ''}`} />
                   <span>Refresh</span>
                 </button>
               </div>
 
-              {activeSessions.length === 0 ? (
-                <p className="text-xs leading-relaxed text-zinc-400 py-1">
-                  No Node.js hosts connected on <code className="text-emerald-400">/ws</code> yet. Download{' '}
-                  <code className="text-emerald-400">agent-nat.mjs</code> and run it on your PC to appear here
-                  automatically.
-                </p>
-              ) : (
-                <div className="divide-y divide-zinc-800/80">
-                  {activeSessions.map((s) => (
-                    <div key={s.sessionId} className="flex items-center justify-between py-2 gap-2">
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-2">
-                          <span
-                            className={`h-2 w-2 rounded-full shrink-0 ${
-                              s.hostConnected ? 'bg-emerald-400' : 'bg-amber-400'
-                            }`}
-                          />
-                          <span className="font-mono text-xs font-medium text-zinc-100 truncate">
-                            {s.sessionId}
-                          </span>
+              <div className="bg-black p-3">
+                {activeSessions.length === 0 ? (
+                  <p className="text-xs leading-relaxed text-zinc-300 py-1">
+                    No Node.js hosts connected on <code className="text-[#38bdf8]">/ws</code> yet. Download{' '}
+                    <code className="text-[#38bdf8]">agent-nat.mjs</code> and run it on your PC to appear here
+                    automatically.
+                  </p>
+                ) : (
+                  <div className="divide-y divide-[#0284c7]/40">
+                    {activeSessions.map((s) => (
+                      <div key={s.sessionId} className="flex items-center justify-between py-2 gap-2">
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2">
+                            <span
+                              className={`h-2 w-2 shrink-0 ${
+                                s.hostConnected ? 'bg-emerald-400' : 'bg-amber-400'
+                              }`}
+                            />
+                            <span className="font-mono text-xs font-medium text-white truncate">
+                              {s.sessionId}
+                            </span>
+                          </div>
+                          <div className="mt-0.5 text-[11px] text-zinc-400 truncate">
+                            {s.hostLabel}
+                            {s.width > 0 ? ` · ${s.width}×${s.height}` : ''}
+                          </div>
                         </div>
-                        <div className="mt-0.5 text-[11px] text-zinc-400 truncate">
-                          {s.hostLabel}
-                          {s.width > 0 ? ` · ${s.width}×${s.height}` : ''}
-                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setMode('nat-relay');
+                            setSessionId(s.sessionId);
+                            connectViewer('nat-relay', s.sessionId);
+                          }}
+                          className="sub7-btn px-2.5 py-1 text-xs whitespace-nowrap shrink-0 cursor-pointer"
+                        >
+                          Join
+                        </button>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setMode('nat-relay');
-                          setSessionId(s.sessionId);
-                          connectViewer('nat-relay', s.sessionId);
-                        }}
-                        className="rounded border border-zinc-700 bg-[#050507] px-2.5 py-1 text-xs text-emerald-400 hover:bg-zinc-800 whitespace-nowrap shrink-0 cursor-pointer"
-                      >
-                        Join
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              )}
+                    ))}
+                  </div>
+                )}
+              </div>
             </div>
           </div>
         )}

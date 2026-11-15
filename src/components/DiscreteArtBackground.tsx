@@ -1,10 +1,15 @@
 import { useEffect, useRef } from 'react';
 
 interface GridWalker {
+  prevGx: number;
+  prevGy: number;
   gx: number;
   gy: number;
   dir: number; // 0: right, 1: down, 2: left, 3: up
+  progress: number; // 0..1 interpolation along current cell edge
+  speed: number; // cells per second (slow & smooth)
   life: number;
+  maxLife: number;
   trail: Array<{ gx: number; gy: number }>;
 }
 
@@ -28,7 +33,11 @@ export function DiscreteArtBackground() {
     let rows = 0;
     let dpr = 1;
     let rafId = 0;
-    let lastStep = 0;
+    let lastTime = 0;
+
+    // Offscreen cache for the static circuit lattice so 60fps dot translation stays lightweight
+    const staticCanvas = document.createElement('canvas');
+    const staticCtx = staticCanvas.getContext('2d');
 
     // Deterministic pseudo-random per discrete cell (x, y)
     const hashCell = (x: number, y: number): number => {
@@ -37,141 +46,206 @@ export function DiscreteArtBackground() {
       return ((n ^ (n >>> 16)) >>> 0) / 4294967295;
     };
 
+    const nextTarget = (gx: number, gy: number, dir: number) => {
+      if (dir === 0) return { gx: gx + 1, gy };
+      if (dir === 1) return { gx, gy: gy + 1 };
+      if (dir === 2) return { gx: gx - 1, gy };
+      return { gx, gy: gy - 1 };
+    };
+
     let walkers: GridWalker[] = [];
+
+    const spawnWalker = (seedIndex?: number): GridWalker => {
+      const startX =
+        seedIndex !== undefined
+          ? Math.floor(hashCell(seedIndex, 19) * Math.max(1, cols))
+          : Math.floor(Math.random() * Math.max(1, cols));
+      const startY =
+        seedIndex !== undefined
+          ? Math.floor(hashCell(31, seedIndex) * Math.max(1, rows))
+          : Math.floor(Math.random() * Math.max(1, rows));
+      const dir =
+        seedIndex !== undefined ? seedIndex % 4 : Math.floor(Math.random() * 4);
+      const next = nextTarget(startX, startY, dir);
+      const maxLife = 18 + Math.floor(Math.random() * 24);
+      const speed = 0.32 + Math.random() * 0.26; // ~15–28 px/sec (slow, smooth glide)
+
+      return {
+        prevGx: startX,
+        prevGy: startY,
+        gx: next.gx,
+        gy: next.gy,
+        dir,
+        progress: seedIndex !== undefined ? hashCell(seedIndex, 97) : 0,
+        speed,
+        life: maxLife,
+        maxLife,
+        trail: [{ gx: startX, gy: startY }],
+      };
+    };
 
     const initWalkers = () => {
       const count = Math.max(6, Math.min(18, Math.floor((cols * rows) / 45)));
-      walkers = Array.from({ length: count }, (_, i) => ({
-        gx: Math.floor(hashCell(i, 19) * Math.max(1, cols)),
-        gy: Math.floor(hashCell(31, i) * Math.max(1, rows)),
-        dir: i % 4,
-        life: 14 + Math.floor(hashCell(i, i + 7) * 28),
-        trail: [],
-      }));
+      walkers = Array.from({ length: count }, (_, i) => spawnWalker(i));
     };
 
-    const drawStaticDiscreteLayer = () => {
-      ctx.fillStyle = '#050507';
-      ctx.fillRect(0, 0, width, height);
+    const renderStaticLayer = () => {
+      if (!staticCtx) return;
 
-      // Subtle radial vignette so edges recede cleanly
-      const grad = ctx.createRadialGradient(
+      staticCtx.fillStyle = '#000000';
+      staticCtx.fillRect(0, 0, width, height);
+
+      // Subtle deep cobalt radial ambiance matching Sub7 2.1.5
+      const grad = staticCtx.createRadialGradient(
         width * 0.5,
-        height * 0.35,
-        Math.min(width, height) * 0.1,
+        height * 0.3,
+        Math.min(width, height) * 0.08,
         width * 0.5,
         height * 0.5,
         Math.max(width, height) * 0.85,
       );
-      grad.addColorStop(0, 'rgba(24, 24, 27, 0.28)');
-      grad.addColorStop(1, 'rgba(5, 5, 7, 0.92)');
-      ctx.fillStyle = grad;
-      ctx.fillRect(0, 0, width, height);
+      grad.addColorStop(0, 'rgba(6, 64, 122, 0.16)');
+      grad.addColorStop(0.5, 'rgba(115, 125, 255, 0.05)');
+      grad.addColorStop(1, 'rgba(0, 0, 0, 0.96)');
+      staticCtx.fillStyle = grad;
+      staticCtx.fillRect(0, 0, width, height);
 
-      // Discrete Truchet / orthogonal circuit lattice & cellular glyph blocks
-      ctx.lineWidth = 1;
+      // Discrete Truchet / orthogonal circuit lattice in Sub7 cyan-blue
+      staticCtx.lineWidth = 1;
       for (let r = 0; r <= rows; r++) {
         for (let c = 0; c <= cols; c++) {
           const x = c * CELL;
           const y = r * CELL;
           const h = hashCell(c, r);
 
-          // Discrete Truchet diagonal or orthogonal segment
-          ctx.strokeStyle = 'rgba(161, 161, 170, 0.065)';
-          ctx.beginPath();
+          staticCtx.strokeStyle = 'rgba(2, 132, 199, 0.075)';
+          staticCtx.beginPath();
           if (h < 0.32) {
-            ctx.moveTo(x, y);
-            ctx.lineTo(x + CELL, y + CELL);
+            staticCtx.moveTo(x, y);
+            staticCtx.lineTo(x + CELL, y + CELL);
           } else if (h < 0.64) {
-            ctx.moveTo(x + CELL, y);
-            ctx.lineTo(x, y + CELL);
+            staticCtx.moveTo(x + CELL, y);
+            staticCtx.lineTo(x, y + CELL);
           } else if (h < 0.82) {
-            ctx.moveTo(x + CELL * 0.5, y);
-            ctx.lineTo(x + CELL * 0.5, y + CELL);
+            staticCtx.moveTo(x + CELL * 0.5, y);
+            staticCtx.lineTo(x + CELL * 0.5, y + CELL);
           } else {
-            ctx.moveTo(x, y + CELL * 0.5);
-            ctx.lineTo(x + CELL, y + CELL * 0.5);
+            staticCtx.moveTo(x, y + CELL * 0.5);
+            staticCtx.lineTo(x + CELL, y + CELL * 0.5);
           }
-          ctx.stroke();
+          staticCtx.stroke();
 
-          // Sparse cellular pixel glyphs
+          // Sparse cellular pixel glyphs in Sub7 cobalt & periwinkle
           if (h > 0.78) {
-            ctx.fillStyle = h > 0.94 ? 'rgba(74, 222, 128, 0.09)' : 'rgba(244, 244, 245, 0.04)';
-            ctx.fillRect(x + 6, y + 6, 4, 4);
-            ctx.fillRect(x + 12, y + 6, 4, 4);
+            staticCtx.fillStyle =
+              h > 0.93 ? 'rgba(115, 125, 255, 0.14)' : 'rgba(56, 189, 248, 0.06)';
+            staticCtx.fillRect(x + 6, y + 6, 4, 4);
+            staticCtx.fillRect(x + 12, y + 6, 4, 4);
             if (h > 0.88) {
-              ctx.fillRect(x + 6, y + 12, 4, 4);
+              staticCtx.fillRect(x + 6, y + 12, 4, 4);
             }
           }
 
           // Crisp intersection crosshairs on every 2nd lattice point
           if ((c + r) % 2 === 0 && h > 0.35) {
-            ctx.strokeStyle = 'rgba(113, 113, 122, 0.14)';
-            ctx.beginPath();
-            ctx.moveTo(x - 3, y);
-            ctx.lineTo(x + 3, y);
-            ctx.moveTo(x, y - 3);
-            ctx.lineTo(x, y + 3);
-            ctx.stroke();
+            staticCtx.strokeStyle = 'rgba(127, 135, 148, 0.12)';
+            staticCtx.beginPath();
+            staticCtx.moveTo(x - 3, y);
+            staticCtx.lineTo(x + 3, y);
+            staticCtx.moveTo(x, y - 3);
+            staticCtx.lineTo(x, y + 3);
+            staticCtx.stroke();
           }
         }
       }
     };
 
-    const stepWalkers = () => {
+    const advanceWalkers = (dtSec: number) => {
+      for (let idx = 0; idx < walkers.length; idx++) {
+        const w = walkers[idx];
+        w.progress += dtSec * w.speed;
+
+        while (w.progress >= 1) {
+          w.progress -= 1;
+          w.trail.push({ gx: w.gx, gy: w.gy });
+          if (w.trail.length > 8) w.trail.shift();
+
+          w.life -= 1;
+          if (w.life % 4 === 0) {
+            w.dir = (w.dir + (Math.random() > 0.5 ? 1 : 3)) % 4;
+          }
+
+          if (w.life <= 0 || w.gx < 0 || w.gy < 0 || w.gx > cols || w.gy > rows) {
+            walkers[idx] = spawnWalker();
+            break;
+          }
+
+          w.prevGx = w.gx;
+          w.prevGy = w.gy;
+          const next = nextTarget(w.gx, w.gy, w.dir);
+          w.gx = next.gx;
+          w.gy = next.gy;
+        }
+      }
+    };
+
+    const drawFrame = () => {
+      ctx.drawImage(staticCanvas, 0, 0, width, height);
+
       for (const w of walkers) {
-        w.trail.push({ gx: w.gx, gy: w.gy });
-        if (w.trail.length > 7) w.trail.shift();
+        const curX = (w.prevGx + (w.gx - w.prevGx) * w.progress) * CELL;
+        const curY = (w.prevGy + (w.gy - w.prevGy) * w.progress) * CELL;
 
-        if (w.dir === 0) w.gx += 1;
-        else if (w.dir === 1) w.gy += 1;
-        else if (w.dir === 2) w.gx -= 1;
-        else w.gy -= 1;
+        // Smooth fade-in and fade-out at start/end of walker lifespan
+        const age = w.maxLife - w.life + w.progress;
+        const remaining = w.life - w.progress;
+        const fade = Math.min(1, age / 2.5, remaining / 2.5);
+        if (fade <= 0.01) continue;
 
-        w.life -= 1;
-        if (w.life % 4 === 0) {
-          w.dir = (w.dir + (Math.random() > 0.5 ? 1 : 3)) % 4;
+        if (w.trail.length > 0) {
+          ctx.strokeStyle = `rgba(115, 125, 255, ${(0.22 * fade).toFixed(3)})`;
+          ctx.lineWidth = 1.25;
+          ctx.beginPath();
+
+          if (w.trail.length >= 8) {
+            const tailX = (w.trail[0].gx + (w.trail[1].gx - w.trail[0].gx) * w.progress) * CELL;
+            const tailY = (w.trail[0].gy + (w.trail[1].gy - w.trail[0].gy) * w.progress) * CELL;
+            ctx.moveTo(tailX, tailY);
+            for (let i = 1; i < w.trail.length; i++) {
+              ctx.lineTo(w.trail[i].gx * CELL, w.trail[i].gy * CELL);
+            }
+          } else {
+            ctx.moveTo(w.trail[0].gx * CELL, w.trail[0].gy * CELL);
+            for (let i = 1; i < w.trail.length; i++) {
+              ctx.lineTo(w.trail[i].gx * CELL, w.trail[i].gy * CELL);
+            }
+          }
+
+          ctx.lineTo(curX, curY);
+          ctx.stroke();
         }
 
-        if (w.life <= 0 || w.gx < 0 || w.gy < 0 || w.gx > cols || w.gy > rows) {
-          w.gx = Math.floor(Math.random() * Math.max(1, cols));
-          w.gy = Math.floor(Math.random() * Math.max(1, rows));
-          w.dir = Math.floor(Math.random() * 4);
-          w.life = 16 + Math.floor(Math.random() * 26);
-          w.trail = [];
-        }
+        // Smoothly translating Sub7 cyan dot marker
+        ctx.fillStyle = `rgba(56, 189, 248, ${(0.16 * fade).toFixed(3)})`;
+        ctx.beginPath();
+        ctx.arc(curX, curY, 5, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.fillStyle = `rgba(56, 189, 248, ${(0.55 * fade).toFixed(3)})`;
+        ctx.beginPath();
+        ctx.arc(curX, curY, 2.2, 0, Math.PI * 2);
+        ctx.fill();
       }
     };
 
     const renderFrame = (now: number) => {
-      if (!prefersReducedMotion && now - lastStep > 140) {
-        lastStep = now;
-        stepWalkers();
-        drawStaticDiscreteLayer();
-
-        // Draw discrete quantized grid signal traces
-        for (const w of walkers) {
-          if (w.trail.length > 1) {
-            ctx.strokeStyle = 'rgba(74, 222, 128, 0.14)';
-            ctx.lineWidth = 1.25;
-            ctx.beginPath();
-            for (let i = 0; i < w.trail.length; i++) {
-              const px = w.trail[i].gx * CELL;
-              const py = w.trail[i].gy * CELL;
-              if (i === 0) ctx.moveTo(px, py);
-              else ctx.lineTo(px, py);
-            }
-            ctx.lineTo(w.gx * CELL, w.gy * CELL);
-            ctx.stroke();
-          }
-
-          // Quantized 5x5 node marker at head
-          ctx.fillStyle = 'rgba(74, 222, 128, 0.34)';
-          ctx.fillRect(w.gx * CELL - 2.5, w.gy * CELL - 2.5, 5, 5);
-        }
-      }
+      if (!lastTime) lastTime = now;
+      const dtSec = Math.min(0.05, Math.max(0, (now - lastTime) / 1000));
+      lastTime = now;
 
       if (!prefersReducedMotion) {
+        advanceWalkers(dtSec);
+        drawFrame();
         rafId = window.requestAnimationFrame(renderFrame);
       }
     };
@@ -182,13 +256,22 @@ export function DiscreteArtBackground() {
       height = window.innerHeight;
       cols = Math.ceil(width / CELL);
       rows = Math.ceil(height / CELL);
+
       canvas.width = Math.floor(width * dpr);
       canvas.height = Math.floor(height * dpr);
       canvas.style.width = `${width}px`;
       canvas.style.height = `${height}px`;
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+      staticCanvas.width = Math.floor(width * dpr);
+      staticCanvas.height = Math.floor(height * dpr);
+      if (staticCtx) {
+        staticCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      }
+
       initWalkers();
-      drawStaticDiscreteLayer();
+      renderStaticLayer();
+      drawFrame();
     };
 
     resize();

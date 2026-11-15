@@ -582,20 +582,21 @@ const EMBEDDED_CLIENT_HTML = `<!doctype html>
 <html>
 <head>
   <meta charset="utf-8" />
-  <title>sub — Remote Desktop Client</title>
+  <title>» sub — Remote Desktop Client</title>
   <style>
-    body { margin: 0; background: #050507; color: #f4f4f5; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; display: flex; flex-direction: column; height: 100vh; overflow: hidden; }
-    header { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 6px 12px; background: #0b0c0f; border-bottom: 1px solid #27272a; font-size: 12px; }
+    body { margin: 0; background: #000000; color: #ffffff; font-family: "IBM Plex Sans", Tahoma, Verdana, sans-serif; display: flex; flex-direction: column; height: 100vh; overflow: hidden; }
+    header { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 6px 12px; background: linear-gradient(90deg, #5d6df2 0%, #7684ff 50%, #5d6df2 100%); color: #ffffff; border-bottom: 1px solid #8c96a6; font-size: 12px; font-weight: 600; }
     .controls { display: flex; align-items: center; gap: 6px; }
-    main { flex: 1; display: flex; align-items: center; justify-content: center; overflow: hidden; padding: 4px; background: #000; position: relative; }
-    canvas { max-width: 100%; max-height: 100%; background: #000; border: 1px solid #27272a; cursor: crosshair; touch-action: none; }
-    button, select { background: #18181b; color: #f4f4f5; border: 1px solid #3f3f46; border-radius: 5px; padding: 4px 9px; cursor: pointer; font-size: 11px; font-family: inherit; }
-    button.active { background: #22c55e; color: #050507; border-color: #4ade80; font-weight: 600; }
+    main { flex: 1; display: flex; align-items: center; justify-content: center; overflow: hidden; padding: 4px; background: #000000; position: relative; }
+    canvas { max-width: 100%; max-height: 100%; background: #000000; border: 1px solid #0284c7; cursor: crosshair; touch-action: none; }
+    button, select { background: #000000; color: #ffffff; border: 1px solid #737dff; border-radius: 0; padding: 4px 9px; cursor: pointer; font-size: 11px; font-family: inherit; }
+    button:hover { background: #14193d; border-color: #9ba3ff; }
+    button.active { background: #06407a; color: #ffffff; border: 1px solid #38bdf8; font-weight: 600; }
   </style>
 </head>
 <body>
   <header>
-    <span id="status">Connecting to Node.js host...</span>
+    <span id="status">» sub — Connecting to Node.js host...</span>
     <div class="controls">
       <select id="monitorSel" style="display:none"></select>
       <button id="audioBtn">Audio: OFF</button>

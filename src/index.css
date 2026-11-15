@@ -1,16 +1,16 @@
 @import "tailwindcss";
 
 @theme {
-  --font-display: "Oxanium", ui-sans-serif, system-ui, sans-serif;
-  --font-sans: "IBM Plex Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-display: "IBM Plex Sans", Tahoma, Verdana, Arial, sans-serif;
+  --font-sans: "IBM Plex Sans", Tahoma, Verdana, Arial, sans-serif;
   --font-mono: "Fira Code", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 }
 
 @layer base {
   html {
     font-family: var(--font-sans);
-    background-color: #050507;
-    color: #f4f4f5;
+    background-color: #000000;
+    color: #ffffff;
     color-scheme: dark;
   }
 
@@ -27,21 +27,117 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* Custom sleek monochrome scrollbars */
+/* SubSeven v2.1.5 Legends exact Win32 style tokens */
+.sub7-window {
+  background-color: #000000;
+  border: 1px solid #7f8794;
+  border-radius: 0;
+}
+
+.sub7-winbar {
+  background: linear-gradient(90deg, #5d6df2 0%, #7684ff 50%, #5d6df2 100%);
+  color: #ffffff;
+  border-bottom: 1px solid #8c96a6;
+}
+
+.sub7-panel {
+  background-color: #000000;
+  border: 1px solid #0284c7;
+  border-radius: 0;
+}
+
+.sub7-cobalt {
+  background-color: #06407a;
+  color: #ffffff;
+  border: 1px solid #0284c7;
+  border-radius: 0;
+}
+
+.sub7-titlebar {
+  background-color: #06407a;
+  color: #ffffff;
+  border-bottom: 1px solid #0284c7;
+}
+
+.sub7-well {
+  background-color: #000000;
+  color: #ffffff;
+  border: 1px solid #7f8794;
+  border-radius: 0;
+}
+
+/* Cyan-bordered left-menu style button from Sub7 2.1.5 */
+.sub7-nav-btn {
+  background-color: #000000;
+  color: #38bdf8;
+  border: 1px solid #0284c7;
+  border-radius: 0;
+  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.sub7-nav-btn:hover:not(:disabled) {
+  background-color: #04284d;
+  color: #7dd3fc;
+  border-color: #38bdf8;
+}
+
+.sub7-nav-btn-active {
+  background-color: #06407a;
+  color: #ffffff;
+  border: 1px solid #38bdf8;
+  border-radius: 0;
+}
+
+/* Periwinkle-purple wireframe button from Sub7 2.1.5 ("connect", "!", "visit...") */
+.sub7-btn {
+  background-color: #000000;
+  color: #ffffff;
+  border: 1px solid #737dff;
+  border-radius: 0;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.sub7-btn:hover:not(:disabled) {
+  background-color: #14193d;
+  border-color: #9ba3ff;
+}
+
+.sub7-btn:active:not(:disabled) {
+  background-color: #06407a;
+}
+
+.sub7-btn-active {
+  background-color: #06407a;
+  color: #ffffff;
+  border: 1px solid #737dff;
+  border-radius: 0;
+}
+
+.sub7-btn-active:hover:not(:disabled) {
+  background-color: #0a529c;
+  border-color: #9ba3ff;
+}
+
+/* Classic Win9x/2000 bright-gray scrollbar visible on the Sub7 2.1.5 cobalt pane */
 ::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
+  width: 12px;
+  height: 12px;
 }
 
 ::-webkit-scrollbar-track {
-  background: #090a0d;
+  background: #d4d4d8;
+  border-left: 1px solid #808080;
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #27272a;
-  border-radius: 3px;
+  background: #c4c8d0;
+  border-top: 1px solid #ffffff;
+  border-left: 1px solid #ffffff;
+  border-right: 1px solid #52525b;
+  border-bottom: 1px solid #52525b;
+  border-radius: 0;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #3f3f46;
+  background: #b0b6c0;
 }

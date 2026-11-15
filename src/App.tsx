@@ -71,12 +71,12 @@ export default function App() {
   };
 
   return (
-    <div className="relative min-h-screen bg-[#050507] text-zinc-100 flex flex-col">
+    <div className="relative min-h-screen bg-black text-white flex flex-col">
       <DiscreteArtBackground />
 
-      {/* Top Bar Contract: [Brand title, one line] — [nav links, single-line] — [1 primary action] */}
-      <header className="relative z-30 border-b border-zinc-800/90 bg-[#050507]/85 backdrop-blur sticky top-0">
-        <div className="mx-auto flex max-w-[1440px] items-center justify-between gap-4 px-3 py-2 sm:px-4">
+      {/* Sub7 2.1.5 Periwinkle Window Title Bar (Top Bar Contract: 3 zones) */}
+      <header className="relative z-30 sub7-winbar sticky top-0">
+        <div className="mx-auto flex max-w-[1440px] items-center justify-between gap-4 px-3 py-1.5 sm:px-4">
           <a
             href="#feasibility"
             onClick={(e) => {
@@ -84,28 +84,28 @@ export default function App() {
               setStandaloneClient(false);
               setActiveTab('feasibility');
             }}
-            className="font-display text-lg font-bold tracking-wider text-zinc-50 whitespace-nowrap shrink-0"
+            className="text-base font-bold tracking-wide text-white whitespace-nowrap shrink-0"
           >
-            sub<span className="text-emerald-400">.</span>
+            &raquo; sub
           </a>
 
           {standaloneClient ? (
-            <nav className="hidden md:flex items-center gap-4 text-sm font-medium text-zinc-400">
-              <span className="font-mono text-xs text-emerald-400 whitespace-nowrap shrink-0">
-                Standalone Remote Client
+            <nav className="hidden md:flex items-center gap-4 text-xs font-medium text-white/90">
+              <span className="font-mono text-xs whitespace-nowrap shrink-0">
+                standalone remote client
               </span>
             </nav>
           ) : (
-            <nav className="hidden md:flex items-center gap-5 text-xs font-medium text-zinc-400">
+            <nav className="hidden md:flex items-center gap-2 text-xs font-medium">
               {navItems.map((item) => (
                 <button
                   key={item.id}
                   type="button"
                   onClick={() => setActiveTab(item.id)}
-                  className={`transition-colors whitespace-nowrap shrink-0 cursor-pointer pb-0.5 ${
+                  className={`px-2.5 py-0.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                     activeTab === item.id
-                      ? 'text-zinc-50 border-b border-emerald-400'
-                      : 'hover:text-zinc-100'
+                      ? 'bg-[#06407a] text-white border border-white/70'
+                      : 'text-white/90 hover:text-white border border-transparent hover:border-white/40'
                   }`}
                 >
                   {item.label}
@@ -119,7 +119,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={exitStandaloneClient}
-                className="rounded-md border border-zinc-700 bg-zinc-900/90 px-3 py-1.5 text-xs font-medium text-zinc-100 transition-colors hover:border-zinc-500 hover:bg-zinc-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-400 whitespace-nowrap shrink-0 cursor-pointer"
+                className="sub7-btn px-3 py-1 text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer"
               >
                 Open Full Workbench
               </button>
@@ -127,7 +127,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setActiveTab(activeTab === 'studio' ? 'agents' : 'studio')}
-                className="rounded-md bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-zinc-950 transition-colors hover:bg-emerald-400 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-400 whitespace-nowrap shrink-0 cursor-pointer"
+                className="sub7-btn px-3 py-1 text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer"
               >
                 {activeTab === 'studio' ? 'Get Host Code' : 'Remote Desktop'}
               </button>
@@ -137,14 +137,14 @@ export default function App() {
 
         {/* Mobile Secondary Navigation */}
         {!standaloneClient && (
-          <div className="flex md:hidden items-center gap-4 overflow-x-auto border-t border-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-400">
+          <div className="flex md:hidden items-center gap-2 overflow-x-auto border-t border-[#7f8794] bg-black px-3 py-1.5 text-xs font-medium">
             {navItems.map((item) => (
               <button
                 key={item.id}
                 type="button"
                 onClick={() => setActiveTab(item.id)}
-                className={`whitespace-nowrap shrink-0 cursor-pointer ${
-                  activeTab === item.id ? 'text-emerald-400' : 'hover:text-zinc-200'
+                className={`px-2 py-0.5 whitespace-nowrap shrink-0 cursor-pointer ${
+                  activeTab === item.id ? 'sub7-nav-btn-active' : 'sub7-nav-btn'
                 }`}
               >
                 {item.label}
@@ -154,7 +154,7 @@ export default function App() {
         )}
       </header>
 
-      <main className="relative z-10 mx-auto w-full max-w-[1440px] flex-1 px-3 py-4 sm:px-4">
+      <main className="relative z-10 mx-auto w-full max-w-[1440px] flex-1 px-3 py-3 sm:px-4">
         {activeTab === 'feasibility' && !standaloneClient && (
           <FeasibilityView onNavigate={(tab) => setActiveTab(tab)} />
         )}
@@ -176,10 +176,14 @@ export default function App() {
         {activeTab === 'pipeline' && !standaloneClient && <PipelineMathView />}
       </main>
 
-      <footer className="relative z-10 border-t border-zinc-900 bg-[#050507]/80 py-2.5 px-3 sm:px-4">
-        <div className="mx-auto flex max-w-[1440px] flex-col gap-1 text-xs text-zinc-500 sm:flex-row sm:items-center sm:justify-between">
-          <span>sub — Node.js &amp; Client JS Remote Desktop Workbench</span>
-          <span>Binary WebSocket Frame Protocol · Express + ws</span>
+      <footer className="relative z-10 border-t border-[#7f8794] bg-black text-xs text-zinc-200">
+        <div className="mx-auto flex max-w-[1440px] flex-col sm:flex-row">
+          <div className="border-b sm:border-b-0 sm:border-r border-[#7f8794] px-3 py-1.5 font-mono text-zinc-300 shrink-0">
+            sub — node.js &amp; client js
+          </div>
+          <div className="flex-1 px-3 py-1.5 font-mono text-zinc-300">
+            binary websocket frame protocol · express + ws
+          </div>
         </div>
       </footer>
     </div>
