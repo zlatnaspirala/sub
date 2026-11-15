@@ -1,0 +1,16 @@
+{
+  "name": "remote-control",
+  "version": "1.0.0",
+  "description": "test",
+  "main": "index.js",
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "author": "Nikola Lukic",
+  "license": "MIT",
+  "dependencies": {
+    "koffi": "^3.3.8",
+    "node-screenshots": "^0.2.8",
+    "ws": "^8.23.0"
+  }
+}
