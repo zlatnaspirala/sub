@@ -3,6 +3,7 @@ build/
 coverage/
 .DS_Store
 *.log
+dist/
 .env*
 !.env.example
 package-lock.json
