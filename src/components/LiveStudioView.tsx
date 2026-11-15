@@ -42,6 +42,7 @@ import {
 } from '../types/protocol.ts';
 
 export type ConnectionMode = 'nat-relay' | 'direct-node';
+type MobileStudioTab = 'screen' | 'winapi' | 'audio' | 'net' | 'sessions';
 
 interface LatencySample {
   id: number;
@@ -129,6 +130,7 @@ export function LiveStudioView({
   const [kbpsActual, setKbpsActual] = useState(0);
   const [frameResolution, setFrameResolution] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
   const [totalFrames, setTotalFrames] = useState(0);
+  const [mobileTab, setMobileTab] = useState<MobileStudioTab>('screen');
 
   const wsRef = useRef<WebSocket | null>(null);
   const viewerCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -1049,25 +1051,26 @@ export function LiveStudioView({
   const waitingForRealHost = frameResolution.w === 0;
 
   return (
-    <div className="space-y-3">
+    <div className="space-y-2.5 md:space-y-3">
       {/* Connection Bar — matches Sub7 2.1.5 top ip/uin + port + connect strip */}
-      <div className="sub7-panel flex flex-col gap-2.5 p-2.5 lg:flex-row lg:items-center lg:justify-between">
-        <div className="flex flex-wrap items-center gap-2">
+      <div className="sub7-panel flex flex-col gap-2 p-2.5 lg:flex-row lg:items-center lg:justify-between">
+        <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2">
           {/* Mode Switch */}
-          <div className="sub7-well flex items-center gap-1 p-1">
+          <div className="sub7-well grid grid-cols-2 sm:flex items-center gap-1 p-1">
             <button
               type="button"
               onClick={() => {
                 setMode('nat-relay');
                 connectViewer('nat-relay', sessionId);
               }}
-              className={`px-2.5 py-1 text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer ${
+              className={`min-h-[36px] sm:min-h-0 px-2.5 py-1 text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer ${
                 mode === 'nat-relay'
                   ? 'sub7-btn-active font-semibold'
                   : 'sub7-nav-btn'
               }`}
             >
-              Remote PC (NAT Bridge)
+              <span className="sm:hidden">NAT Bridge</span>
+              <span className="hidden sm:inline">Remote PC (NAT Bridge)</span>
             </button>
             <button
               type="button"
@@ -1075,19 +1078,20 @@ export function LiveStudioView({
                 setMode('direct-node');
                 disconnectWs();
               }}
-              className={`px-2.5 py-1 text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer ${
+              className={`min-h-[36px] sm:min-h-0 px-2.5 py-1 text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer ${
                 mode === 'direct-node'
                   ? 'sub7-btn-active font-semibold'
                   : 'sub7-nav-btn'
               }`}
             >
-              Direct LAN Host (ws://)
+              <span className="sm:hidden">Direct WS</span>
+              <span className="hidden sm:inline">Direct LAN Host (ws://)</span>
             </button>
           </div>
 
           {mode === 'nat-relay' ? (
-            <div className="flex flex-wrap items-center gap-2">
-              <label htmlFor="relay-session-id" className="text-xs text-zinc-300">
+            <div className="flex items-center gap-2">
+              <label htmlFor="relay-session-id" className="text-xs text-zinc-300 shrink-0">
                 Session:
               </label>
               <input
@@ -1098,9 +1102,9 @@ export function LiveStudioView({
                   setSessionId(e.target.value);
                   onSessionIdChange(e.target.value);
                 }}
-                className="sub7-well w-28 px-2.5 py-1 font-mono text-xs text-white focus:border-[#737dff] focus:outline-none"
+                className="sub7-well min-w-0 flex-1 sm:flex-none sm:w-28 min-h-[36px] sm:min-h-0 px-2.5 py-1 font-mono text-xs text-white focus:border-[#737dff] focus:outline-none"
               />
-              <label htmlFor="relay-pin" className="text-xs text-zinc-300">
+              <label htmlFor="relay-pin" className="text-xs text-zinc-300 shrink-0">
                 PIN:
               </label>
               <input
@@ -1109,12 +1113,12 @@ export function LiveStudioView({
                 value={pin}
                 placeholder="Optional"
                 onChange={(e) => setPin(e.target.value)}
-                className="sub7-well w-24 px-2.5 py-1 font-mono text-xs text-white focus:border-[#737dff] focus:outline-none"
+                className="sub7-well w-20 sm:w-24 min-h-[36px] sm:min-h-0 px-2.5 py-1 font-mono text-xs text-white focus:border-[#737dff] focus:outline-none"
               />
             </div>
           ) : (
-            <div className="flex flex-wrap items-center gap-2">
-              <label htmlFor="direct-ws-url" className="text-xs text-zinc-300 whitespace-nowrap">
+            <div className="flex items-center gap-2">
+              <label htmlFor="direct-ws-url" className="text-xs text-zinc-300 whitespace-nowrap shrink-0">
                 Host WS:
               </label>
               <input
@@ -1123,15 +1127,15 @@ export function LiveStudioView({
                 value={directWsUrl}
                 onChange={(e) => setDirectWsUrl(e.target.value)}
                 placeholder="ws://192.168.1.50:8080/ws"
-                className="sub7-well w-60 sm:w-72 px-2.5 py-1 font-mono text-xs text-white focus:border-[#737dff] focus:outline-none"
+                className="sub7-well min-w-0 flex-1 sm:flex-none sm:w-72 min-h-[36px] sm:min-h-0 px-2.5 py-1 font-mono text-xs text-white focus:border-[#737dff] focus:outline-none"
               />
             </div>
           )}
         </div>
 
         {/* Live Telemetry & Connect / New Tab Actions */}
-        <div className="flex flex-wrap items-center gap-2.5">
-          <div className="flex items-center gap-2.5 text-xs font-mono tabular-nums text-zinc-200">
+        <div className="flex flex-wrap items-center justify-between sm:justify-start gap-2.5">
+          <div className="flex items-center gap-2 text-xs font-mono tabular-nums text-zinc-200">
             <span className="inline-flex items-center gap-1.5">
               <span
                 className={`h-2 w-2 ${
@@ -1148,12 +1152,12 @@ export function LiveStudioView({
                 {wsState === 'connected'
                   ? hostConnected
                     ? 'Streaming'
-                    : 'Waiting for PC'
+                    : 'Waiting'
                   : wsState}
               </span>
             </span>
             <span className="text-[#7f8794]">·</span>
-            <span className="inline-flex items-center gap-1.5" title={latencyStats.tier.summary}>
+            <span className="inline-flex items-center gap-1" title={latencyStats.tier.summary}>
               <span className="inline-flex items-end gap-[2px] h-3" aria-hidden="true">
                 {[1, 2, 3, 4].map((bar) => (
                   <span
@@ -1171,8 +1175,8 @@ export function LiveStudioView({
             </span>
             <span className="text-[#7f8794]">·</span>
             <span>{fpsActual} fps</span>
-            <span className="text-[#7f8794]">·</span>
-            <span>{kbpsActual} KB/s</span>
+            <span className="hidden sm:inline text-[#7f8794]">·</span>
+            <span className="hidden sm:inline">{kbpsActual} KB/s</span>
           </div>
 
           {!isStandaloneClient && (
@@ -1180,7 +1184,7 @@ export function LiveStudioView({
               href={clientTabUrl}
               target="_blank"
               rel="noopener noreferrer"
-              className="sub7-btn inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium whitespace-nowrap shrink-0"
+              className="hidden sm:inline-flex sub7-btn items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium whitespace-nowrap shrink-0"
             >
               <ExternalLink className="h-3.5 w-3.5 text-[#9ba3ff]" />
               <span>Open Client in New Tab</span>
@@ -1191,7 +1195,7 @@ export function LiveStudioView({
             <button
               type="button"
               onClick={disconnectWs}
-              className="sub7-btn inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#7dd3fc] hover:text-white whitespace-nowrap shrink-0 cursor-pointer"
+              className="sub7-btn inline-flex min-h-[38px] sm:min-h-0 items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#7dd3fc] hover:text-white whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Square className="h-3.5 w-3.5" />
               <span>Disconnect</span>
@@ -1200,7 +1204,7 @@ export function LiveStudioView({
             <button
               type="button"
               onClick={() => connectViewer(mode, mode === 'direct-node' ? directWsUrl : sessionId)}
-              className="sub7-btn-active inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+              className="sub7-btn-active inline-flex min-h-[38px] sm:min-h-0 items-center gap-1.5 px-3 py-1.5 text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Play className="h-3.5 w-3.5" />
               <span>Connect</span>
@@ -1208,6 +1212,32 @@ export function LiveStudioView({
           )}
         </div>
       </div>
+
+      {/* Mobile Section Tabs (compact 5-tab strip; hidden on lg+ desktop) */}
+      {!isStandaloneClient && (
+        <div className="lg:hidden grid grid-cols-5 gap-1">
+          {(
+            [
+              ['screen', 'Screen'],
+              ['winapi', 'Win32'],
+              ['audio', 'Audio'],
+              ['net', 'Net'],
+              ['sessions', activeSessions.length > 0 ? `Hosts (${activeSessions.length})` : 'Hosts'],
+            ] as const
+          ).map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => setMobileTab(id)}
+              className={`min-h-[38px] px-1 py-1 text-[11px] font-semibold whitespace-nowrap truncate cursor-pointer ${
+                mobileTab === id ? 'sub7-nav-btn-active' : 'sub7-nav-btn'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      )}
 
       {errorMsg && (
         <div className="sub7-panel border-amber-400 bg-black px-3 py-2 text-xs text-amber-200">
@@ -1217,7 +1247,13 @@ export function LiveStudioView({
 
       {/* Main Viewport + Sidebar */}
       <div className="grid gap-3 lg:grid-cols-12">
-        <div className={isStandaloneClient ? 'lg:col-span-12' : 'lg:col-span-8'}>
+        <div
+          className={
+            isStandaloneClient
+              ? 'lg:col-span-12'
+              : `lg:col-span-8 ${mobileTab === 'screen' ? 'block' : 'hidden lg:block'}`
+          }
+        >
           <div
             ref={viewportShellRef}
             className={`sub7-panel overflow-hidden flex flex-col ${
@@ -1226,12 +1262,12 @@ export function LiveStudioView({
           >
             {/* Remote Desktop Controls Header (also available inside Fullscreen!) */}
             <div className="sub7-titlebar flex flex-wrap items-center justify-between gap-2 px-3 py-2 shrink-0">
-              <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-100">
+              <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 text-xs text-zinc-100">
                 <span className="font-semibold text-white">
-                  {hostConnected ? hostLabel : 'No Host PC Connected'}
+                  {hostConnected ? hostLabel : 'No Host'}
                 </span>
-                <span className="text-[#7dd3fc]/60">·</span>
-                <span className={hostConnected && remoteControlCapable ? 'text-[#7dd3fc] font-semibold' : 'text-zinc-200'}>
+                <span className="hidden sm:inline text-[#7dd3fc]/60">·</span>
+                <span className={`hidden sm:inline ${hostConnected && remoteControlCapable ? 'text-[#7dd3fc] font-semibold' : 'text-zinc-200'}`}>
                   {hostConnected && remoteControlCapable ? 'OS Mouse & Keys Active' : 'Standby'}
                 </span>
                 <span className="text-[#7dd3fc]/60">·</span>
@@ -1252,8 +1288,8 @@ export function LiveStudioView({
                     <span className="font-mono text-white">{lastKeyEvent}</span>
                   </>
                 )}
-                <span className="text-[#7dd3fc]/60">·</span>
-                <span className="font-mono tabular-nums">Frames: {totalFrames}</span>
+                <span className="hidden sm:inline text-[#7dd3fc]/60">·</span>
+                <span className="hidden sm:inline font-mono tabular-nums">Frames: {totalFrames}</span>
                 <span className="text-[#7dd3fc]/60">·</span>
                 <span className={`inline-flex items-center gap-1 font-mono tabular-nums ${latencyStats.tier.textClass}`}>
                   <Activity className="h-3 w-3 shrink-0" />
@@ -1406,7 +1442,7 @@ export function LiveStudioView({
             {/* Canvas Stage */}
             <div
               className={`relative flex items-center justify-center bg-black ${
-                isFullscreen ? 'flex-1 p-0' : 'min-h-[400px] p-1.5'
+                isFullscreen ? 'flex-1 p-0' : 'min-h-[290px] md:min-h-[400px] p-1.5'
               }`}
             >
               <canvas
@@ -1532,8 +1568,11 @@ export function LiveStudioView({
                         </span>
                       </div>
 
-                      <div className="bg-[#06407a] p-4 space-y-3">
-                        <p className="text-xs leading-relaxed text-zinc-100">
+                      <div className="bg-[#06407a] p-3 md:p-4 space-y-2.5 md:space-y-3">
+                        <p className="md:hidden text-xs text-zinc-100">
+                          Run Node.js host agent on target PC:
+                        </p>
+                        <p className="hidden md:block text-xs leading-relaxed text-zinc-100">
                           This web app runs in a headless cloud container with no physical monitor. To share a{' '}
                           <strong className="text-white">real full-screen desktop with OS mouse &amp; keyboard control</strong>{' '}
                           (or <strong className="text-white">audio-only system sound</strong>), run a Node.js host on your PC:
@@ -1543,7 +1582,10 @@ export function LiveStudioView({
                           <>
                             <div className="sub7-well p-2.5 space-y-1.5">
                               <div className="flex items-center justify-between text-[11px] text-zinc-300">
-                                <span>1. Download pre-configured agent (auto-connects to this URL)</span>
+                                <span>
+                                  <span className="md:hidden">Install &amp; run</span>
+                                  <span className="hidden md:inline">1. Download pre-configured agent (auto-connects to this URL)</span>
+                                </span>
                                 <button
                                   type="button"
                                   onClick={() => void handleCopyNatCmd()}
@@ -1630,20 +1672,20 @@ export function LiveStudioView({
         {/* Right Column: Session & Connection Details */}
         {!isStandaloneClient && (
           <div className="space-y-3 lg:col-span-4">
-            <div className="sub7-panel overflow-hidden">
+            <div className={`sub7-panel overflow-hidden ${mobileTab === 'sessions' ? 'block' : 'hidden lg:block'}`}>
               <div className="sub7-titlebar flex items-center gap-2 px-3 py-2">
                 <Server className="h-4 w-4 text-[#7dd3fc]" />
                 <h2 className="text-sm font-semibold text-white">
-                  {mode === 'nat-relay' ? 'Strict-NAT Bridge & Signaling' : 'Direct LAN Node.js Host'}
+                  {mode === 'nat-relay' ? 'Strict-NAT Bridge' : 'Direct LAN Host'}
                 </h2>
               </div>
               <div className="bg-black p-3 space-y-2.5">
-                <p className="text-xs leading-relaxed text-zinc-300">
+                <p className="hidden md:block text-xs leading-relaxed text-zinc-300">
                   {mode === 'nat-relay'
                     ? 'Your PC runs agent-nat.mjs, captures the full physical monitor via node-screenshots, injects OS mouse/keyboard input via koffi (DPI-aware Win32 / X11 / CoreGraphics), and bridges outbound over port 443.'
                     : 'Connects directly from this Remote Browser to desktop-host.mjs on your LAN or tunnel with zero relay hop.'}
                 </p>
-                <div className="border-t border-[#0284c7]/50 pt-2.5 space-y-1.5 text-xs text-zinc-400">
+                <div className="md:border-t md:border-[#0284c7]/50 md:pt-2.5 space-y-1.5 text-xs text-zinc-400">
                   <div className="flex justify-between gap-2">
                     <span className="shrink-0">Bridge WS</span>
                     <span className="font-mono text-[#38bdf8] truncate">{defaultRelayWsUrl}</span>
@@ -1654,25 +1696,25 @@ export function LiveStudioView({
                   </div>
                   <div className="flex justify-between">
                     <span>Mouse Cadence</span>
-                    <span className="font-mono text-white">60 Hz (16 ms) · Normalized [0..1]</span>
+                    <span className="font-mono text-white">60 Hz (16 ms)</span>
                   </div>
                 </div>
                 {onNavigateToAgents && (
                   <button
                     type="button"
                     onClick={onNavigateToAgents}
-                    className="sub7-btn w-full px-3 py-1.5 text-xs font-medium cursor-pointer"
+                    className="sub7-btn w-full min-h-[38px] md:min-h-0 px-3 py-1.5 text-xs font-medium cursor-pointer"
                   >
                     {mode === 'nat-relay'
-                      ? 'Configure & Download agent-nat.mjs →'
-                      : 'Configure & Download desktop-host.mjs →'}
+                      ? 'Configure agent-nat.mjs →'
+                      : 'Configure desktop-host.mjs →'}
                   </button>
                 )}
               </div>
             </div>
 
             {/* Host System Audio (Web Audio API + Audio-Only Build) */}
-            <div className="sub7-panel overflow-hidden">
+            <div className={`sub7-panel overflow-hidden ${mobileTab === 'audio' ? 'block' : 'hidden lg:block'}`}>
               <div className="sub7-titlebar flex items-center justify-between gap-2 px-3 py-2">
                 <div className="flex items-center gap-2">
                   {audioEnabled ? (
@@ -1752,7 +1794,7 @@ export function LiveStudioView({
             </div>
 
             {/* Real-Time Network Latency (Ping) Monitor */}
-            <div className="sub7-panel overflow-hidden">
+            <div className={`sub7-panel overflow-hidden ${mobileTab === 'net' ? 'block' : 'hidden lg:block'}`}>
               <div className="sub7-titlebar flex items-center justify-between gap-2 px-3 py-2">
                 <div className="flex items-center gap-2">
                   <Activity className={`h-4 w-4 ${latencyStats.tier.textClass}`} />
@@ -1901,7 +1943,7 @@ export function LiveStudioView({
             </div>
 
             {/* Host Diagnostics (CPU & Memory — Inactive by Default) */}
-            <div className="sub7-panel overflow-hidden">
+            <div className={`sub7-panel overflow-hidden ${mobileTab === 'net' ? 'block' : 'hidden lg:block'}`}>
               <div className="sub7-titlebar flex items-center justify-between gap-2 px-3 py-2">
                 <div className="flex items-center gap-2">
                   <Cpu className={`h-4 w-4 ${diagnosticsEnabled ? 'text-[#7dd3fc]' : 'text-zinc-300'}`} />
@@ -1945,10 +1987,15 @@ export function LiveStudioView({
 
               <div className="bg-black p-3">
                 {!diagnosticsEnabled ? (
-                  <p className="text-[11px] leading-relaxed text-zinc-400">
-                    Options inactive by default — zero host telemetry packets are requested until you click{' '}
-                    <span className="font-mono text-[#38bdf8]">Enable</span>.
-                  </p>
+                  <>
+                    <p className="md:hidden text-[11px] text-zinc-400">
+                      Idle — tap <span className="font-mono text-[#38bdf8]">Enable</span> to poll CPU/RAM.
+                    </p>
+                    <p className="hidden md:block text-[11px] leading-relaxed text-zinc-400">
+                      Options inactive by default — zero host telemetry packets are requested until you click{' '}
+                      <span className="font-mono text-[#38bdf8]">Enable</span>.
+                    </p>
+                  </>
                 ) : !hostConnected ? (
                   <p className="font-mono text-[11px] text-zinc-400 py-1">
                     Waiting for connected host agent to answer <span className="text-[#38bdf8]">host:stats-request</span>…
@@ -2060,14 +2107,14 @@ export function LiveStudioView({
             </div>
 
             {/* Native Windows API Remote Controls — classic Sub7 "fun manager" cyan wireframe grid */}
-            <div className="sub7-panel overflow-hidden">
+            <div className={`sub7-panel overflow-hidden ${mobileTab === 'winapi' ? 'block' : 'hidden lg:block'}`}>
               <div className="sub7-titlebar flex items-center justify-between gap-2 px-3 py-2">
                 <h2 className="text-sm font-semibold text-white">Native Windows API Controls</h2>
                 <span className="font-mono text-[11px] text-[#7dd3fc]">koffi DLL FFI</span>
               </div>
 
               <div className="bg-black p-3 space-y-2.5">
-                <p className="text-[11px] leading-relaxed text-zinc-300">
+                <p className="hidden md:block text-[11px] leading-relaxed text-zinc-300">
                   Node.js executes Win32 DLL calls directly on the Windows host (<code className="text-[#38bdf8]">winmm.dll</code>,{' '}
                   <code className="text-[#38bdf8]">user32.dll</code>, <code className="text-[#38bdf8]">kernel32.dll</code>).
                 </p>
@@ -2076,7 +2123,7 @@ export function LiveStudioView({
                   <button
                     type="button"
                     onClick={() => sendWinApiCommand('cd:open')}
-                    className="sub7-nav-btn inline-flex items-center justify-center gap-1.5 px-2 py-1.5 text-xs cursor-pointer"
+                    className="sub7-nav-btn inline-flex min-h-[42px] md:min-h-0 items-center justify-center gap-1.5 px-2 py-1.5 text-xs cursor-pointer"
                   >
                     <Disc className="h-3.5 w-3.5" />
                     <span>Open CD Tray</span>
@@ -2084,7 +2131,7 @@ export function LiveStudioView({
                   <button
                     type="button"
                     onClick={() => sendWinApiCommand('cd:close')}
-                    className="sub7-nav-btn inline-flex items-center justify-center gap-1.5 px-2 py-1.5 text-xs cursor-pointer"
+                    className="sub7-nav-btn inline-flex min-h-[42px] md:min-h-0 items-center justify-center gap-1.5 px-2 py-1.5 text-xs cursor-pointer"
                   >
                     <Disc className="h-3.5 w-3.5" />
                     <span>Close CD Tray</span>
@@ -2102,7 +2149,7 @@ export function LiveStudioView({
                       key={cmd}
                       type="button"
                       onClick={() => sendWinApiCommand(cmd)}
-                      className="sub7-nav-btn inline-flex items-center justify-center gap-1 px-2 py-1.5 font-mono text-xs cursor-pointer"
+                      className="sub7-nav-btn inline-flex min-h-[42px] md:min-h-0 items-center justify-center gap-1 px-2 py-1.5 font-mono text-xs cursor-pointer"
                     >
                       <RotateCw className="h-3 w-3" />
                       <span>{label}</span>
@@ -2114,7 +2161,7 @@ export function LiveStudioView({
                   <button
                     type="button"
                     onClick={() => sendWinApiCommand('win:lock')}
-                    className="sub7-nav-btn inline-flex items-center justify-center gap-1 px-2 py-1.5 text-[11px] cursor-pointer"
+                    className="sub7-nav-btn inline-flex min-h-[42px] md:min-h-0 items-center justify-center gap-1 px-2 py-1.5 text-[11px] cursor-pointer"
                   >
                     <Lock className="h-3 w-3" />
                     <span>Lock</span>
@@ -2122,7 +2169,7 @@ export function LiveStudioView({
                   <button
                     type="button"
                     onClick={() => sendWinApiCommand('win:monitor-off')}
-                    className="sub7-nav-btn inline-flex items-center justify-center gap-1 px-2 py-1.5 text-[11px] cursor-pointer"
+                    className="sub7-nav-btn inline-flex min-h-[42px] md:min-h-0 items-center justify-center gap-1 px-2 py-1.5 text-[11px] cursor-pointer"
                   >
                     <Power className="h-3 w-3" />
                     <span>Sleep</span>
@@ -2130,7 +2177,7 @@ export function LiveStudioView({
                   <button
                     type="button"
                     onClick={() => sendWinApiCommand('win:mute')}
-                    className="sub7-nav-btn inline-flex items-center justify-center gap-1 px-2 py-1.5 text-[11px] cursor-pointer"
+                    className="sub7-nav-btn inline-flex min-h-[42px] md:min-h-0 items-center justify-center gap-1 px-2 py-1.5 text-[11px] cursor-pointer"
                   >
                     <VolumeX className="h-3 w-3" />
                     <span>Mute</span>
@@ -2138,7 +2185,7 @@ export function LiveStudioView({
                   <button
                     type="button"
                     onClick={() => sendWinApiCommand('win:beep')}
-                    className="sub7-nav-btn inline-flex items-center justify-center gap-1 px-2 py-1.5 text-[11px] cursor-pointer"
+                    className="sub7-nav-btn inline-flex min-h-[42px] md:min-h-0 items-center justify-center gap-1 px-2 py-1.5 text-[11px] cursor-pointer"
                   >
                     <Bell className="h-3 w-3" />
                     <span>Beep</span>
@@ -2159,7 +2206,7 @@ export function LiveStudioView({
               </div>
             </div>
 
-            <div className="sub7-panel overflow-hidden">
+            <div className={`sub7-panel overflow-hidden ${mobileTab === 'sessions' ? 'block' : 'hidden lg:block'}`}>
               <div className="sub7-titlebar flex items-center justify-between px-3 py-2">
                 <h2 className="text-sm font-semibold text-white">Active Remote PC Sessions</h2>
                 <button
@@ -2174,11 +2221,16 @@ export function LiveStudioView({
 
               <div className="bg-black p-3">
                 {activeSessions.length === 0 ? (
-                  <p className="text-xs leading-relaxed text-zinc-300 py-1">
-                    No Node.js hosts connected on <code className="text-[#38bdf8]">/ws</code> yet. Download{' '}
-                    <code className="text-[#38bdf8]">agent-nat.mjs</code> and run it on your PC to appear here
-                    automatically.
-                  </p>
+                  <>
+                    <p className="md:hidden text-xs text-zinc-400 py-1">
+                      No hosts online on <code className="text-[#38bdf8]">/ws</code>.
+                    </p>
+                    <p className="hidden md:block text-xs leading-relaxed text-zinc-300 py-1">
+                      No Node.js hosts connected on <code className="text-[#38bdf8]">/ws</code> yet. Download{' '}
+                      <code className="text-[#38bdf8]">agent-nat.mjs</code> and run it on your PC to appear here
+                      automatically.
+                    </p>
+                  </>
                 ) : (
                   <div className="divide-y divide-[#0284c7]/40">
                     {activeSessions.map((s) => (

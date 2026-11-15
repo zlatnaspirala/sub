@@ -58,6 +58,7 @@ export function PipelineMathView() {
   const [fps, setFps] = useState(24);
   const [strategyId, setStrategyId] = useState<StrategyId>('dirty-tiles');
   const [activityPct, setActivityPct] = useState(18);
+  const [mobileTab, setMobileTab] = useState<'metrics' | 'rules'>('metrics');
 
   const resolution = RESOLUTIONS[resIndex];
   const strategy = STRATEGIES.find((s) => s.id === strategyId) ?? STRATEGIES[2];
@@ -94,27 +95,30 @@ export function PipelineMathView() {
   }, [resolution, fps, strategy, activityPct]);
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-3 md:space-y-4">
       <div>
-        <h1 className="text-xl font-semibold tracking-tight text-white">
-          Frame Pipeline &amp; Bandwidth Calculator
+        <h1 className="text-lg font-semibold tracking-tight text-white md:text-xl">
+          Pipeline Math
         </h1>
-        <p className="mt-0.5 text-xs text-zinc-400">
+        <p className="md:hidden mt-0.5 text-xs text-zinc-400">
+          Resolution, FPS &amp; codec &rarr; live WebSocket bitrate.
+        </p>
+        <p className="hidden md:block mt-0.5 text-xs text-zinc-400">
           Model why raw Node.js buffers saturate TCP and when dirty-tile diffing or WebCodecs becomes necessary in Client JS.
         </p>
       </div>
 
       {/* Controls Grid */}
-      <div className="sub7-panel grid gap-3.5 p-4 md:grid-cols-2 lg:grid-cols-4">
-        <div className="space-y-2">
+      <div className="sub7-panel grid gap-3 p-3 md:p-4 md:grid-cols-2 lg:grid-cols-4">
+        <div className="space-y-1.5">
           <label htmlFor="res-select" className="block text-xs font-medium text-zinc-400">
-            Desktop Resolution
+            Resolution
           </label>
           <select
             id="res-select"
             value={resIndex}
             onChange={(e) => setResIndex(Number(e.target.value))}
-            className="sub7-well w-full px-3 py-2 text-sm text-white focus:border-[#737dff] focus:outline-none"
+            className="sub7-well w-full min-h-[40px] px-3 py-2 text-xs md:text-sm text-white focus:border-[#737dff] focus:outline-none"
           >
             {RESOLUTIONS.map((r, i) => (
               <option key={r.label} value={i} className="bg-black text-white">
@@ -124,10 +128,10 @@ export function PipelineMathView() {
           </select>
         </div>
 
-        <div className="space-y-2">
+        <div className="space-y-1.5">
           <div className="flex items-center justify-between text-xs">
             <label htmlFor="fps-range" className="font-medium text-zinc-400">
-              Target Frame Rate
+              Target FPS
             </label>
             <span className="font-mono text-[#38bdf8] tabular-nums">{fps} fps</span>
           </div>
@@ -139,7 +143,7 @@ export function PipelineMathView() {
             step={1}
             value={fps}
             onChange={(e) => setFps(Number(e.target.value))}
-            className="w-full accent-[#737dff] cursor-pointer"
+            className="w-full h-2 accent-[#737dff] cursor-pointer"
           />
           <div className="flex justify-between text-[11px] font-mono text-zinc-500 tabular-nums">
             <span>5 fps</span>
@@ -148,15 +152,15 @@ export function PipelineMathView() {
           </div>
         </div>
 
-        <div className="space-y-2">
+        <div className="space-y-1.5">
           <label htmlFor="strategy-select" className="block text-xs font-medium text-zinc-400">
-            Encoding Strategy
+            Encoding
           </label>
           <select
             id="strategy-select"
             value={strategyId}
             onChange={(e) => setStrategyId(e.target.value as StrategyId)}
-            className="sub7-well w-full px-3 py-2 text-sm text-white focus:border-[#737dff] focus:outline-none"
+            className="sub7-well w-full min-h-[40px] px-3 py-2 text-xs md:text-sm text-white focus:border-[#737dff] focus:outline-none"
           >
             {STRATEGIES.map((s) => (
               <option key={s.id} value={s.id} className="bg-black text-white">
@@ -166,7 +170,7 @@ export function PipelineMathView() {
           </select>
         </div>
 
-        <div className="space-y-2">
+        <div className="space-y-1.5">
           <div className="flex items-center justify-between text-xs">
             <label htmlFor="activity-range" className="font-medium text-zinc-400">
               Changed Screen Area
@@ -182,72 +186,116 @@ export function PipelineMathView() {
             value={activityPct}
             disabled={!strategy.scalesWithActivity}
             onChange={(e) => setActivityPct(Number(e.target.value))}
-            className="w-full accent-[#737dff] disabled:opacity-40 cursor-pointer"
+            className="w-full h-2 accent-[#737dff] disabled:opacity-40 cursor-pointer"
           />
           <div className="flex justify-between text-[11px] text-zinc-500">
-            <span>Typing (5%)</span>
-            <span>Scroll (45%)</span>
-            <span>Video (100%)</span>
+            <span>5% Typing</span>
+            <span>45% Scroll</span>
+            <span>100% Video</span>
           </div>
         </div>
       </div>
 
-      {/* Strategy Summary */}
-      <div className="sub7-well px-3 py-2 text-xs text-zinc-300">
+      {/* Desktop Strategy Summary */}
+      <div className="hidden md:block sub7-well px-3 py-2 text-xs text-zinc-300">
         <span className="font-semibold text-[#38bdf8]">{strategy.label}:</span> {strategy.description}
       </div>
 
+      {/* Mobile Tab Switcher: Metrics vs Key Rules */}
+      <div className="md:hidden grid grid-cols-2 gap-1.5">
+        <button
+          type="button"
+          onClick={() => setMobileTab('metrics')}
+          className={`min-h-[40px] px-3 py-1.5 text-xs font-semibold cursor-pointer ${
+            mobileTab === 'metrics' ? 'sub7-nav-btn-active' : 'sub7-nav-btn'
+          }`}
+        >
+          Live Bitrate
+        </button>
+        <button
+          type="button"
+          onClick={() => setMobileTab('rules')}
+          className={`min-h-[40px] px-3 py-1.5 text-xs font-semibold cursor-pointer ${
+            mobileTab === 'rules' ? 'sub7-nav-btn-active' : 'sub7-nav-btn'
+          }`}
+        >
+          Key Rules
+        </button>
+      </div>
+
       {/* Output Metrics Strip */}
-      <div className="sub7-panel grid gap-px overflow-hidden bg-[#0284c7] sm:grid-cols-2 lg:grid-cols-4">
-        <div className="bg-black p-3.5">
-          <div className="text-xs text-zinc-400">Raw Uncompressed Frame</div>
-          <div className="mt-1 font-mono text-xl font-semibold text-white tabular-nums">
+      <div
+        className={`sub7-panel grid-cols-2 gap-px overflow-hidden bg-[#0284c7] sm:grid-cols-2 lg:grid-cols-4 ${
+          mobileTab === 'metrics' ? 'grid' : 'hidden md:grid'
+        }`}
+      >
+        <div className="bg-black p-3 md:p-3.5">
+          <div className="text-[11px] md:text-xs text-zinc-400">Raw Frame</div>
+          <div className="mt-1 font-mono text-lg md:text-xl font-semibold text-white tabular-nums">
             {stats.rawFrameMB.toFixed(2)} MB
           </div>
           <div className="mt-0.5 font-mono text-[11px] text-zinc-500 tabular-nums">
-            {stats.rawMbps.toFixed(0)} Mbps uncompressed at {fps} fps
+            {stats.rawMbps.toFixed(0)} Mbps @ {fps} fps
           </div>
         </div>
 
-        <div className="bg-[#06407a] p-3.5">
-          <div className="text-xs text-zinc-200">Encoded Payload / Frame</div>
-          <div className="mt-1 font-mono text-xl font-semibold text-white tabular-nums">
+        <div className="bg-[#06407a] p-3 md:p-3.5">
+          <div className="text-[11px] md:text-xs text-zinc-200">Encoded / Frame</div>
+          <div className="mt-1 font-mono text-lg md:text-xl font-semibold text-white tabular-nums">
             {stats.encodedFrameKB >= 1024
               ? `${(stats.encodedFrameKB / 1024).toFixed(2)} MB`
               : `${stats.encodedFrameKB.toFixed(1)} KB`}
           </div>
           <div className="mt-0.5 font-mono text-[11px] text-[#7dd3fc] tabular-nums">
-            +13 B binary header per WS packet
+            +13 B header / packet
           </div>
         </div>
 
-        <div className="bg-black p-3.5">
-          <div className="text-xs text-zinc-400">Binary WebSocket Bitrate</div>
-          <div className="mt-1 font-mono text-xl font-semibold text-white tabular-nums">
+        <div className="bg-black p-3 md:p-3.5">
+          <div className="text-[11px] md:text-xs text-zinc-400">Binary WS Bitrate</div>
+          <div className="mt-1 font-mono text-lg md:text-xl font-semibold text-white tabular-nums">
             {stats.binaryMbps.toFixed(2)} Mbps
           </div>
           <div className="mt-0.5 font-mono text-[11px] text-amber-300 tabular-nums">
-            {stats.base64Mbps.toFixed(2)} Mbps if Base64 JSON
+            {stats.base64Mbps.toFixed(2)} Mbps Base64
           </div>
         </div>
 
-        <div className="bg-black p-3.5">
-          <div className="text-xs text-zinc-400">Est. Client JS Decode</div>
+        <div className="bg-black p-3 md:p-3.5">
+          <div className="text-[11px] md:text-xs text-zinc-400">Client Decode</div>
           <div
-            className={`mt-1 font-mono text-xl font-semibold tabular-nums ${
+            className={`mt-1 font-mono text-lg md:text-xl font-semibold tabular-nums ${
               stats.withinBudget ? 'text-emerald-400' : 'text-rose-400'
             }`}
           >
             {stats.decodeMs.toFixed(1)} ms
           </div>
           <div className="mt-0.5 font-mono text-[11px] text-zinc-500 tabular-nums">
-            Frame budget: {stats.frameBudgetMs.toFixed(1)} ms ({stats.withinBudget ? 'Healthy' : 'Drops frames'})
+            Budget {stats.frameBudgetMs.toFixed(1)} ms ({stats.withinBudget ? 'OK' : 'Drops'})
           </div>
         </div>
       </div>
 
-      {/* Concrete Engineering Advice */}
-      <section className="sub7-panel overflow-hidden">
+      {/* Mobile Compact Rules */}
+      {mobileTab === 'rules' && (
+        <div className="md:hidden sub7-panel divide-y divide-[#0284c7]/50 bg-black text-xs">
+          <div className="p-2.5 flex items-center justify-between gap-2">
+            <span className="font-mono text-[#38bdf8]">ArrayBuffer</span>
+            <span className="text-zinc-300">Binary WS frames (no Base64 JSON)</span>
+          </div>
+          <div className="p-2.5 flex items-center justify-between gap-2">
+            <span className="font-mono text-[#38bdf8]">createImageBitmap()</span>
+            <span className="text-zinc-300">Off-main-thread WebP decode</span>
+          </div>
+          <div className="p-2.5 flex items-center justify-between gap-2">
+            <span className="font-mono text-[#38bdf8]">ws.bufferedAmount</span>
+            <span className="text-zinc-300">Drop frames above 1–2 MB</span>
+          </div>
+        </div>
+      )}
+
+      {/* Desktop Engineering Advice */}
+      <section className="hidden md:block sub7-panel overflow-hidden">
         <div className="sub7-titlebar px-4 py-2">
           <h2 className="text-sm font-semibold text-white">Engineering Takeaways for Node.js + Client JS</h2>
         </div>

@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { LayoutGrid, Monitor, Sliders, Terminal } from 'lucide-react';
 import { DiscreteArtBackground } from './components/DiscreteArtBackground.tsx';
 import { FeasibilityView } from './components/FeasibilityView.tsx';
 import { LiveStudioView, type ConnectionMode } from './components/LiveStudioView.tsx';
@@ -53,11 +54,11 @@ export default function App() {
   const [sessionId, setSessionId] = useState<string>(initial.sessionId);
   const [standaloneClient, setStandaloneClient] = useState<boolean>(initial.isStandaloneClient);
 
-  const navItems: Array<{ id: AppTab; label: string }> = [
-    { id: 'feasibility', label: 'Overview' },
-    { id: 'studio', label: 'Remote Desktop' },
-    { id: 'agents', label: 'Host Code' },
-    { id: 'pipeline', label: 'Pipeline Math' },
+  const navItems: Array<{ id: AppTab; label: string; mobileLabel: string; icon: typeof LayoutGrid }> = [
+    { id: 'feasibility', label: 'Overview', mobileLabel: 'Overview', icon: LayoutGrid },
+    { id: 'studio', label: 'Remote Desktop', mobileLabel: 'Desktop', icon: Monitor },
+    { id: 'agents', label: 'Host Code', mobileLabel: 'Host', icon: Terminal },
+    { id: 'pipeline', label: 'Pipeline Math', mobileLabel: 'Math', icon: Sliders },
   ];
 
   const exitStandaloneClient = () => {
@@ -134,27 +135,13 @@ export default function App() {
             )}
           </div>
         </div>
-
-        {/* Mobile Secondary Navigation */}
-        {!standaloneClient && (
-          <div className="flex md:hidden items-center gap-2 overflow-x-auto border-t border-[#7f8794] bg-black px-3 py-1.5 text-xs font-medium">
-            {navItems.map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => setActiveTab(item.id)}
-                className={`px-2 py-0.5 whitespace-nowrap shrink-0 cursor-pointer ${
-                  activeTab === item.id ? 'sub7-nav-btn-active' : 'sub7-nav-btn'
-                }`}
-              >
-                {item.label}
-              </button>
-            ))}
-          </div>
-        )}
       </header>
 
-      <main className="relative z-10 mx-auto w-full max-w-[1440px] flex-1 px-3 py-3 sm:px-4">
+      <main
+        className={`relative z-10 mx-auto w-full max-w-[1440px] flex-1 px-2.5 py-2.5 sm:px-4 md:py-3 ${
+          !standaloneClient ? 'pb-16 md:pb-3' : ''
+        }`}
+      >
         {activeTab === 'feasibility' && !standaloneClient && (
           <FeasibilityView onNavigate={(tab) => setActiveTab(tab)} />
         )}
@@ -176,7 +163,35 @@ export default function App() {
         {activeTab === 'pipeline' && !standaloneClient && <PipelineMathView />}
       </main>
 
-      <footer className="relative z-10 border-t border-[#7f8794] bg-black text-xs text-zinc-200">
+      {/* Mobile Bottom Tab Bar (Sub7 Win32 wireframe dock) */}
+      {!standaloneClient && (
+        <nav
+          aria-label="Mobile navigation"
+          className="md:hidden fixed bottom-0 left-0 right-0 z-40 grid grid-cols-4 border-t border-[#737dff] bg-black/95 backdrop-blur-sm"
+        >
+          {navItems.map((item) => {
+            const Icon = item.icon;
+            const active = activeTab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setActiveTab(item.id)}
+                className={`flex min-h-[48px] flex-col items-center justify-center gap-0.5 border-r last:border-r-0 border-[#0284c7]/40 px-1 py-1 text-[11px] font-medium whitespace-nowrap transition-colors cursor-pointer ${
+                  active
+                    ? 'bg-[#06407a] text-white border-t-2 border-t-[#38bdf8]'
+                    : 'text-[#38bdf8] hover:bg-[#04284d]'
+                }`}
+              >
+                <Icon className="h-4 w-4 shrink-0" />
+                <span>{item.mobileLabel}</span>
+              </button>
+            );
+          })}
+        </nav>
+      )}
+
+      <footer className="hidden md:block relative z-10 border-t border-[#7f8794] bg-black text-xs text-zinc-200">
         <div className="mx-auto flex max-w-[1440px] flex-col sm:flex-row">
           <div className="border-b sm:border-b-0 sm:border-r border-[#7f8794] px-3 py-1.5 font-mono text-zinc-300 shrink-0">
             sub — node.js &amp; client js

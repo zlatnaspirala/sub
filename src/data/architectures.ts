@@ -770,7 +770,7 @@ export const AGENT_TEMPLATES: AgentStackTemplate[] = [
     filename: 'desktop-host.mjs',
     platforms: 'Windows · Linux (X11) · macOS',
     notes: [
-      'Run this single file on the host PC — no Host browser tab needed.',
+      'Run this single file directly on the host PC.',
       'Open http://<host-ip>:PORT from any Remote Browser on your LAN/VPN.',
       'Supports direct ws:// connecting from sub Live Studio as well as its built-in viewer HTML.',
     ],
@@ -1084,7 +1084,7 @@ server.listen(PORT, '0.0.0.0', () => console.log(\`Win32 Node.js Host listening 
     platforms: 'Windows · macOS · Linux (X11)',
     notes: [
       'Uses nut-js for cross-platform screen capture and mouse/keyboard control.',
-      'Serves the Client JS viewer directly on the host machine—no second server or Host browser.',
+      'Serves the Client JS viewer directly from the host Node.js process.',
     ],
     generateCode: ({ port, fps }) => `// Direct Node.js -> Remote Browser Server (@nut-tree-fork/nut-js + sharp)
 // Run: npm install ws @nut-tree-fork/nut-js sharp && node desktop-host-nut.mjs
