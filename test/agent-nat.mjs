@@ -8,7 +8,7 @@ import { Monitor } from 'node-screenshots';
 import koffi from 'koffi';
 
 const WS_URL = "wss://sub-co54.onrender.com/ws";
-const SESSION_ID = "desk-main";
+const SESSION_ID = "nidza";
 const PIN = "";
 const TARGET_FPS = 24;
 
