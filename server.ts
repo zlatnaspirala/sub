@@ -415,6 +415,13 @@ async function startServer(): Promise<void> {
             `Loopback timer elapsed for "${ran}". Real OS execution occurs on agent-nat.mjs / desktop-host.mjs.`,
           );
         }, delaySec * 1000);
+      } else if (msg.type === 'host:command') {
+        sendJson(ws, {
+          type: 'host:command-result',
+          command: msg.command,
+          ok: true,
+          detail: `Loopback preview "${msg.command}" applied (OS Win32 calls run on host PC agents).`,
+        });
       } else if (msg.type === 'host:prank') {
         sendJson(ws, {
           type: 'host:command-result',

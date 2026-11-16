@@ -13,6 +13,8 @@ import {
   Disc,
   Download,
   ExternalLink,
+  Eye,
+  EyeOff,
   FileText,
   Flame,
   Globe,
@@ -28,6 +30,7 @@ import {
   Monitor as MonitorIcon,
   MonitorOff,
   MousePointer,
+  Palette,
   Play,
   Plus,
   Power,
@@ -154,6 +157,8 @@ export function LiveStudioView({
   const [cursorCoords, setCursorCoords] = useState<{ x: number; y: number } | null>(null);
   const [lastKeyEvent, setLastKeyEvent] = useState<string | null>(null);
   const [winApiFeedback, setWinApiFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+  const [cursorHidden, setCursorHidden] = useState(false);
+  const [chromaticActive, setChromaticActive] = useState(false);
   const [copiedCmd, setCopiedCmd] = useState(false);
   const [isRecording, setIsRecording] = useState(false);
   const [recordingSec, setRecordingSec] = useState(0);
@@ -680,6 +685,8 @@ export function LiveStudioView({
     setWebcamFrames(0);
     setWebcamResolution({ w: 0, h: 0 });
     setScheduleState(null);
+    setCursorHidden(false);
+    setChromaticActive(false);
     setFpsActual(0);
     setKbpsActual(0);
   }, [stopAudioMeter, stopAutoClicker, stopRecording]);
@@ -1811,7 +1818,9 @@ export function LiveStudioView({
                     : isStandaloneClient
                       ? 'max-h-[80vh] border border-[#0284c7]'
                       : 'max-h-[620px] border border-[#0284c7]'
-                } w-full cursor-crosshair bg-black object-contain touch-none focus:outline-none focus:border-[#737dff]`}
+                } ${cursorHidden ? 'cursor-none' : 'cursor-crosshair'} ${
+                  chromaticActive ? 'sub7-chromatic-fx' : ''
+                } w-full bg-black object-contain touch-none focus:outline-none focus:border-[#737dff]`}
               />
 
               {pickTargetMode && (
@@ -2049,7 +2058,7 @@ export function LiveStudioView({
                   <h2 className="text-sm font-semibold text-white truncate">Funny</h2>
                 </div>
                 <div className="flex items-center gap-2 shrink-0">
-                  <span className="font-mono text-[11px] text-[#7dd3fc]">CD · Rotate · Beep</span>
+                  <span className="font-mono text-[11px] text-[#7dd3fc]">CD · Rotate · FX</span>
                   {openPanels.funny ? <Minus className="h-3.5 w-3.5 text-white" /> : <Plus className="h-3.5 w-3.5 text-white" />}
                 </div>
               </div>
@@ -2095,6 +2104,38 @@ export function LiveStudioView({
                         </button>
                       ))}
                     </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const next = !cursorHidden;
+                        setCursorHidden(next);
+                        sendWinApiCommand(next ? 'cursor:hide' : 'cursor:show');
+                      }}
+                      className={`inline-flex min-h-[38px] md:min-h-0 items-center justify-center gap-1.5 px-2 py-1.5 text-xs cursor-pointer ${
+                        cursorHidden ? 'sub7-nav-btn-active' : 'sub7-nav-btn'
+                      }`}
+                    >
+                      {cursorHidden ? <Eye className="h-3.5 w-3.5 text-[#7dd3fc]" /> : <EyeOff className="h-3.5 w-3.5" />}
+                      <span>{cursorHidden ? 'Show Mouse' : 'Hide Mouse'}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const next = !chromaticActive;
+                        setChromaticActive(next);
+                        sendWinApiCommand(next ? 'screen:chromatic-on' : 'screen:chromatic-off');
+                      }}
+                      className={`inline-flex min-h-[38px] md:min-h-0 items-center justify-center gap-1.5 px-2 py-1.5 text-xs cursor-pointer ${
+                        chromaticActive ? 'sub7-nav-btn-active' : 'sub7-nav-btn'
+                      }`}
+                    >
+                      <Palette className={`h-3.5 w-3.5 ${chromaticActive ? 'text-[#7dd3fc] animate-spin' : ''}`} />
+                      <span>{chromaticActive ? 'Chromatic: ON' : 'Chromatic Screen'}</span>
+                    </button>
                   </div>
 
                   <div className="grid grid-cols-3 gap-1.5">

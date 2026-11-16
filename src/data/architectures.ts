@@ -290,11 +290,57 @@ function createInputDriver(initialW, initialH, initialX = 0, initialY = 0) {
   return { setBounds, pointer() {}, key() {} };
 }
 
-// --- Native Windows API Driver via koffi (CD Tray, Rotate Screen, Lock, Monitor Power, Beep, Mute) ---
-function createWinApiDriver() {
+// --- Native Windows API Driver via koffi (CD Tray, Rotate Screen, Cursor Hide, Chromatic FX, Lock, Monitor Power, Beep, Mute) ---
+function createWinApiDriver(execFileFn) {
+  let linuxChromaticTimer = null;
+  let linuxHueDeg = 0;
+
   if (process.platform !== 'win32') {
+    const clearLinuxFx = () => {
+      if (linuxChromaticTimer) {
+        clearInterval(linuxChromaticTimer);
+        linuxChromaticTimer = null;
+      }
+      if (process.platform === 'linux' && typeof execFileFn === 'function') {
+        try { execFileFn('xgamma', ['-gamma', '1.0'], () => {}); } catch {}
+      }
+    };
+    process.on('exit', clearLinuxFx);
+
     return {
       run(command) {
+        if (command === 'cursor:hide') {
+          if (process.platform === 'linux' && typeof execFileFn === 'function') {
+            execFileFn('unclutter', ['-idle', '0', '-root'], () => {});
+            return { ok: true, detail: 'Requested X11 cursor hide (unclutter); viewer cursor toggle updated' };
+          }
+          return { ok: false, detail: \`System cursor hide requires Windows/X11 host (current: \${process.platform})\` };
+        }
+        if (command === 'cursor:show') {
+          if (process.platform === 'linux' && typeof execFileFn === 'function') {
+            execFileFn('pkill', ['-f', 'unclutter'], () => {});
+            return { ok: true, detail: 'Restored X11 cursor visibility' };
+          }
+          return { ok: false, detail: \`System cursor restore requires Windows/X11 host (current: \${process.platform})\` };
+        }
+        if (command === 'screen:chromatic-on') {
+          if (process.platform === 'linux' && typeof execFileFn === 'function') {
+            clearLinuxFx();
+            linuxChromaticTimer = setInterval(() => {
+              linuxHueDeg = (linuxHueDeg + 24) % 360;
+              const r = (0.75 + 0.45 * Math.sin((linuxHueDeg * Math.PI) / 180)).toFixed(2);
+              const g = (0.75 + 0.45 * Math.sin(((linuxHueDeg + 120) * Math.PI) / 180)).toFixed(2);
+              const b = (0.75 + 0.45 * Math.sin(((linuxHueDeg + 240) * Math.PI) / 180)).toFixed(2);
+              execFileFn('xgamma', ['-rgamma', r, '-ggamma', g, '-bgamma', b], () => {});
+            }, 140);
+            return { ok: true, detail: 'X11 chromatic gamma wave active (viewer chromatic shader also enabled)' };
+          }
+          return { ok: true, detail: \`Viewer chromatic FX active (OS Magnification API requires Windows; host: \${process.platform})\` };
+        }
+        if (command === 'screen:chromatic-off') {
+          clearLinuxFx();
+          return { ok: true, detail: 'Chromatic screen effect disabled' };
+        }
         return { ok: false, detail: \`Win32 API command "\${command}" requires a Windows host (current: \${process.platform})\` };
       },
     };
@@ -309,6 +355,138 @@ function createWinApiDriver() {
   const PostMessageA = user32.func('bool __stdcall PostMessageA(uintptr hWnd, uint32 Msg, uintptr wParam, intptr lParam)');
   const keybd_event = user32.func('void __stdcall keybd_event(uint8 bVk, uint8 bScan, uint32 dwFlags, uintptr dwExtraInfo)');
   const BeepWin32 = kernel32.func('bool __stdcall Beep(uint32 dwFreq, uint32 dwDuration)');
+
+  const CreateCursor = user32.func('uintptr __stdcall CreateCursor(uintptr hInst, int xHotSpot, int yHotSpot, int nWidth, int nHeight, const uint8* pvANDPlane, const uint8* pvXORPlane)');
+  const CopyIcon = user32.func('uintptr __stdcall CopyIcon(uintptr hIcon)');
+  const SetSystemCursor = user32.func('bool __stdcall SetSystemCursor(uintptr hcur, uint32 id)');
+  const DestroyCursor = user32.func('bool __stdcall DestroyCursor(uintptr hCursor)');
+  const SystemParametersInfoA = user32.func('bool __stdcall SystemParametersInfoA(uint32 uiAction, uint32 uiParam, void* pvParam, uint32 fWinIni)');
+
+  const OCR_CURSOR_IDS = [32512, 32513, 32514, 32515, 32642, 32643, 32644, 32645, 32646, 32648, 32649, 32650];
+  let cursorHidden = false;
+
+  function hideSystemCursor() {
+    const andPlane = Buffer.alloc(128, 0xff);
+    const xorPlane = Buffer.alloc(128, 0x00);
+    const blank = CreateCursor(0, 0, 0, 32, 32, andPlane, xorPlane);
+    if (!blank) return { ok: false, detail: 'CreateCursor failed' };
+    let replaced = 0;
+    for (const id of OCR_CURSOR_IDS) {
+      const copy = CopyIcon(blank);
+      if (copy && SetSystemCursor(copy, id)) {
+        replaced += 1;
+      }
+    }
+    DestroyCursor(blank);
+    cursorHidden = replaced > 0;
+    return {
+      ok: replaced > 0,
+      detail: replaced > 0 ? \`System mouse cursor hidden (\${replaced} OS cursor slots)\` : 'SetSystemCursor failed',
+    };
+  }
+
+  function showSystemCursor() {
+    const ok = SystemParametersInfoA(0x0057, 0, null, 0); // SPI_SETCURSORS
+    cursorHidden = false;
+    return { ok, detail: ok ? 'System mouse cursor restored (SPI_SETCURSORS)' : 'SystemParametersInfoA restore failed' };
+  }
+
+  let magApi = null;
+  let magInitialized = false;
+  let chromaticTimer = null;
+  let chromaticDeg = 0;
+
+  function ensureMagApi() {
+    if (magApi !== null) return magApi;
+    try {
+      const mag = koffi.load('Magnification.dll');
+      magApi = {
+        MagInitialize: mag.func('bool __stdcall MagInitialize()'),
+        MagUninitialize: mag.func('bool __stdcall MagUninitialize()'),
+        MagSetFullscreenColorEffect: mag.func('bool __stdcall MagSetFullscreenColorEffect(const uint8* pEffect)'),
+      };
+    } catch {
+      magApi = false;
+    }
+    return magApi;
+  }
+
+  function buildHueMatrixBuffer(deg) {
+    const rad = (deg * Math.PI) / 180;
+    const c = Math.cos(rad);
+    const s = Math.sin(rad);
+    const m = new Float32Array(25);
+    m[0] = 0.213 + c * 0.787 - s * 0.213;
+    m[1] = 0.213 - c * 0.213 + s * 0.143;
+    m[2] = 0.213 - c * 0.213 - s * 0.787;
+    m[5] = 0.715 - c * 0.715 - s * 0.715;
+    m[6] = 0.715 + c * 0.285 + s * 0.140;
+    m[7] = 0.715 - c * 0.715 + s * 0.715;
+    m[10] = 0.072 - c * 0.072 + s * 0.928;
+    m[11] = 0.072 - c * 0.072 - s * 0.283;
+    m[12] = 0.072 + c * 0.928 + s * 0.072;
+    m[18] = 1;
+    m[24] = 1;
+    const buf = Buffer.allocUnsafe(100);
+    for (let i = 0; i < 25; i++) buf.writeFloatLE(m[i], i * 4);
+    return buf;
+  }
+
+  function buildIdentityMatrixBuffer() {
+    const buf = Buffer.alloc(100);
+    buf.writeFloatLE(1, 0 * 4);
+    buf.writeFloatLE(1, 6 * 4);
+    buf.writeFloatLE(1, 12 * 4);
+    buf.writeFloatLE(1, 18 * 4);
+    buf.writeFloatLE(1, 24 * 4);
+    return buf;
+  }
+
+  function stopChromaticEffect() {
+    if (chromaticTimer) {
+      clearInterval(chromaticTimer);
+      chromaticTimer = null;
+    }
+    if (magApi && magInitialized) {
+      try {
+        magApi.MagSetFullscreenColorEffect(buildIdentityMatrixBuffer());
+        magApi.MagUninitialize();
+      } catch {}
+      magInitialized = false;
+    }
+    return { ok: true, detail: 'Chromatic screen color effect disabled' };
+  }
+
+  function startChromaticEffect() {
+    const api = ensureMagApi();
+    if (!api) {
+      return { ok: true, detail: 'Magnification.dll unavailable; viewer chromatic shader enabled' };
+    }
+    if (!magInitialized) {
+      magInitialized = Boolean(api.MagInitialize());
+    }
+    if (!magInitialized) {
+      return { ok: true, detail: 'MagInitialize declined; viewer chromatic shader enabled' };
+    }
+    if (chromaticTimer) clearInterval(chromaticTimer);
+    api.MagSetFullscreenColorEffect(buildHueMatrixBuffer(chromaticDeg));
+    chromaticTimer = setInterval(() => {
+      chromaticDeg = (chromaticDeg + 12) % 360;
+      try {
+        api.MagSetFullscreenColorEffect(buildHueMatrixBuffer(chromaticDeg));
+      } catch {}
+    }, 90);
+    return { ok: true, detail: 'Fullscreen chromatic color effect ON (Magnification.dll)' };
+  }
+
+  process.on('exit', () => {
+    if (cursorHidden) {
+      try { SystemParametersInfoA(0x0057, 0, null, 0); } catch {}
+    }
+    if (chromaticTimer || magInitialized) {
+      stopChromaticEffect();
+    }
+  });
 
   const DEVMODEA = koffi.struct('DEVMODEA', {
     dmDeviceName: koffi.array('char', 32),
@@ -379,6 +557,10 @@ function createWinApiDriver() {
       if (command === 'screen:rotate-90') return rotateDisplay(1);
       if (command === 'screen:rotate-180') return rotateDisplay(2);
       if (command === 'screen:rotate-270') return rotateDisplay(3);
+      if (command === 'cursor:hide') return hideSystemCursor();
+      if (command === 'cursor:show') return showSystemCursor();
+      if (command === 'screen:chromatic-on') return startChromaticEffect();
+      if (command === 'screen:chromatic-off') return stopChromaticEffect();
       if (command === 'win:lock') {
         const ok = LockWorkStation();
         return { ok, detail: ok ? 'Workstation locked (LockWorkStation)' : 'LockWorkStation failed' };
@@ -1582,7 +1764,7 @@ const monitorMeta = monitors.map((m, index) => ({
 
 const activeMonitor = () => monitors[activeIdx] ?? monitors[0];
 const input = createInputDriver(activeMonitor().width(), activeMonitor().height(), activeMonitor().x(), activeMonitor().y());
-const winApi = createWinApiDriver();
+const winApi = createWinApiDriver(execFile);
 const scheduleMgr = createScheduleManager(
   execFile,
   winApi,
@@ -1841,7 +2023,7 @@ const collectHostStats = createHostStatsSampler(os);
 const procMgr = createProcessManager(execFile, os);
 const prankMgr = createPrankManager({ fs, path, os, execFile, spawn });
 const input = createInputDriver(screenW, screenH);
-const winApi = createWinApiDriver();
+const winApi = createWinApiDriver(execFile);
 
 function grabBGRA() {
   const hdcScreen = GetDC(null);
@@ -2217,7 +2399,7 @@ const monitorMeta = monitors.map((m, index) => ({
 
 const activeMonitor = () => monitors[activeIdx] ?? monitors[0];
 const input = createInputDriver(activeMonitor().width(), activeMonitor().height(), activeMonitor().x(), activeMonitor().y());
-const winApi = createWinApiDriver();
+const winApi = createWinApiDriver(execFile);
 
 function connectToBridge() {
   const ws = new WebSocket(WS_URL);

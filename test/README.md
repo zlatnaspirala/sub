@@ -43,6 +43,32 @@ const subHost = new Sub({
 subHost.disconnect();
 ```
 
+## Screenshots
+
+### Desktop Viewer & Host Control
+
+| Welcome / Overview | Remote Control Studio |
+| :---: | :---: |
+| ![Welcome Page](./screenshots/sub-welcome-page.png) | ![Remote Control](./screenshots/sub-remote-control.png) |
+
+| Admin Task & Process Monitor | Funny & Pranks Modules |
+| :---: | :---: |
+| ![Admin Task Monitor](./screenshots/sub-remote-control-admin.png) | ![Funny and Pranks](./screenshots/sub-remote-control-funny-pranks.png) |
+
+| Host Node Code | Relay Architecture Pipeline |
+| :---: | :---: |
+| ![Host Node Code](./screenshots/sub-remote-control-get-host-node-code.png) | ![Pipeline](./screenshots/sub-remote-control-pipeline.png) |
+
+### Mobile Browser UI
+
+| Mobile View 1 | Mobile View 2 | Mobile View 3 |
+| :---: | :---: | :---: |
+| ![Mobile View 1](./screenshots/Screenshot_2026-11-16-00-53-59-836_com.android.chrome.jpg) | ![Mobile View 2](./screenshots/Screenshot_2026-11-16-00-54-44-423_com.android.chrome.jpg) | ![Mobile View 3](./screenshots/Screenshot_2026-11-16-00-55-00-547_com.android.chrome.jpg) |
+
+| Mobile View 4 | Mobile View 5 | Mobile View 6 | Mobile View 7 |
+| :---: | :---: | :---: | :---: |
+| ![Mobile View 4](./screenshots/Screenshot_2026-11-16-00-55-38-106_com.android.chrome.jpg) | ![Mobile View 5](./screenshots/Screenshot_2026-11-16-00-55-48-261_com.android.chrome.jpg) | ![Mobile View 6](./screenshots/Screenshot_2026-11-16-00-55-56-749_com.android.chrome.jpg) | ![Mobile View 7](./screenshots/Screenshot_2026-11-16-00-56-09-051_com.android.chrome.jpg) |
+
 ## Publishing to npm
 
 ```bash

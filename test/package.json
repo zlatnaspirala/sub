@@ -14,7 +14,8 @@
   "files": [
     "index.js",
     "index.d.ts",
-    "README.md"
+    "README.md",
+    "screenshots"
   ],
   "scripts": {
     "test": "node --check index.js"

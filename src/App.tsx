@@ -194,10 +194,13 @@ export default function App() {
       <footer className="hidden md:block relative z-10 border-t border-[#7f8794] bg-black text-xs text-zinc-200">
         <div className="mx-auto flex max-w-[1440px] flex-col sm:flex-row">
           <div className="border-b sm:border-b-0 sm:border-r border-[#7f8794] px-3 py-1.5 font-mono text-zinc-300 shrink-0">
-            sub v1.0.0 — node.js &amp; client js
+            sub v1.0.0
           </div>
-          <div className="flex-1 px-3 py-1.5 font-mono text-zinc-300">
-            magic remote controlling of machine · binary websocket protocol
+          <div className="flex-1 border-b sm:border-b-0 sm:border-r border-[#7f8794] px-3 py-1.5 font-mono text-zinc-300">
+            magic remote controlling of machine
+          </div>
+          <div className="px-3 py-1.5 font-mono text-[#7dd3fc] shrink-0">
+            created by nidza with google studio
           </div>
         </div>
       </footer>

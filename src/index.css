@@ -141,3 +141,19 @@
 ::-webkit-scrollbar-thumb:hover {
   background: #b0b6c0;
 }
+
+@keyframes sub7Chromatic {
+  0% {
+    filter: hue-rotate(0deg) saturate(2.1) contrast(1.12);
+  }
+  50% {
+    filter: hue-rotate(180deg) saturate(2.5) contrast(1.18);
+  }
+  100% {
+    filter: hue-rotate(360deg) saturate(2.1) contrast(1.12);
+  }
+}
+
+.sub7-chromatic-fx {
+  animation: sub7Chromatic 1.8s linear infinite;
+}
