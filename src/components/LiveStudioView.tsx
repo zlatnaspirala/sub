@@ -2,47 +2,91 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   Bell,
+  Bluetooth,
+  Camera,
   Check,
   Circle,
+  Clock,
   Copy,
   Cpu,
+  Crosshair,
   Disc,
   Download,
   ExternalLink,
+  FileText,
+  Flame,
+  Globe,
+  HardDrive,
   Keyboard,
+  ListChecks,
   Lock,
   Maximize2,
+  MessageSquareWarning,
+  Mic,
   Minimize2,
+  Minus,
   Monitor as MonitorIcon,
+  MonitorOff,
   MousePointer,
   Play,
+  Plus,
   Power,
   RefreshCw,
+  RotateCcw,
   RotateCw,
-  Server,
+  Search,
+  Smile,
+  Speaker,
   Square,
+  Timer,
+  Trash2,
+  Usb,
+  Video,
+  VideoOff,
   Volume2,
   VolumeX,
+  Webcam,
 } from 'lucide-react';
 import { AGENT_TEMPLATES } from '../data/architectures.ts';
 import {
   AUDIO_PACKET_TYPE,
+  WEBCAM_PACKET_TYPE,
   decodeAudioPacket,
   decodeFramePacket,
+  decodeWebcamPacket,
   type AudioStateMessage,
   type HostCommandResultMessage,
+  type HostDevicesMessage,
+  type HostPrankMessage,
+  type HostProcessesMessage,
+  type HostScheduleStateMessage,
   type HostStatsMessage,
+  type HostWebcamStateMessage,
   type KeyInputMessage,
   type MonitorInfo,
   type PeerRole,
   type PointerInputMessage,
+  type PrankSoundId,
+  type RemoteDeviceInfo,
+  type RemoteProcessInfo,
+  type ScheduledMachineAction,
   type ServerToClientMessage,
   type SessionSummary,
   type WinApiCommandId,
 } from '../types/protocol.ts';
 
 export type ConnectionMode = 'nat-relay' | 'direct-node';
-type MobileStudioTab = 'screen' | 'winapi' | 'audio' | 'net' | 'sessions';
+type StudioModuleId =
+  | 'sessions'
+  | 'funny'
+  | 'pranks'
+  | 'timers'
+  | 'admintask'
+  | 'devices'
+  | 'autoclicker'
+  | 'audio'
+  | 'ping'
+  | 'diagnostics';
 
 interface LatencySample {
   id: number;
@@ -130,13 +174,73 @@ export function LiveStudioView({
   const [kbpsActual, setKbpsActual] = useState(0);
   const [frameResolution, setFrameResolution] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
   const [totalFrames, setTotalFrames] = useState(0);
-  const [mobileTab, setMobileTab] = useState<MobileStudioTab>('screen');
+
+  // All sidebar tabs/modules start initially minimized so many tools can stay organized
+  const [openPanels, setOpenPanels] = useState<Record<StudioModuleId, boolean>>({
+    sessions: false,
+    funny: false,
+    pranks: false,
+    timers: false,
+    admintask: false,
+    devices: false,
+    autoclicker: false,
+    audio: false,
+    ping: false,
+    diagnostics: false,
+  });
+
+  // Remote Devices & Webcam state
+  const [devices, setDevices] = useState<RemoteDeviceInfo[]>([]);
+  const [devicesPlatform, setDevicesPlatform] = useState('');
+  const [loadingDevices, setLoadingDevices] = useState(false);
+  const [deviceFilter, setDeviceFilter] = useState<'all' | 'camera' | 'audio' | 'hardware'>('all');
+  const [selectedCamId, setSelectedCamId] = useState('');
+  const [webcamState, setWebcamState] = useState<HostWebcamStateMessage | null>(null);
+  const [webcamFrames, setWebcamFrames] = useState(0);
+  const [webcamResolution, setWebcamResolution] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
+
+  // Pranks module state
+  const [helloText, setHelloText] = useState(
+    '>>> ACCESS GRANTED <<<\nKnock knock, Neo...\nAll your coffee are belong to us.\n— sub v1.0.0',
+  );
+  const [helloOpenAfter, setHelloOpenAfter] = useState(true);
+  const [bsodCode, setBsodCode] = useState('SUB7_COFFEE_OVERFLOW');
+  const [ttsText, setTtsText] = useState('Attention human. Your keyboard now belongs to sub.');
+  const [msgBoxText, setMsgBoxText] = useState('Critical coffee shortage detected on this workstation!');
+  const [prankUrl, setPrankUrl] = useState('https://www.youtube.com/watch?v=dQw4w9WgXcQ');
+
+  // Time Interval scheduler state
+  const [scheduleValue, setScheduleValue] = useState(60);
+  const [scheduleUnit, setScheduleUnit] = useState<'sec' | 'min'>('sec');
+  const [scheduleState, setScheduleState] = useState<HostScheduleStateMessage | null>(null);
+
+  // Admin-Task (remote process monitor) state
+  const [processes, setProcesses] = useState<RemoteProcessInfo[]>([]);
+  const [processTotal, setProcessTotal] = useState(0);
+  const [processPlatform, setProcessPlatform] = useState('');
+  const [processFilter, setProcessFilter] = useState('');
+  const [processesAutoPoll, setProcessesAutoPoll] = useState(false);
+  const [loadingProcesses, setLoadingProcesses] = useState(false);
+  const [confirmKillPid, setConfirmKillPid] = useState<number | null>(null);
+
+  // Auto Clicker (time-controlled) state
+  const [autoClickIntervalMs, setAutoClickIntervalMs] = useState(250);
+  const [autoClickDurationSec, setAutoClickDurationSec] = useState(30);
+  const [autoClickButton, setAutoClickButton] = useState<'left' | 'right' | 'double'>('left');
+  const [autoClickRunning, setAutoClickRunning] = useState(false);
+  const [autoClickCount, setAutoClickCount] = useState(0);
+  const [autoClickRemainingSec, setAutoClickRemainingSec] = useState<number | null>(null);
+  const [autoClickTarget, setAutoClickTarget] = useState<{ nx: number; ny: number } | null>(null);
+  const [pickTargetMode, setPickTargetMode] = useState(false);
 
   const wsRef = useRef<WebSocket | null>(null);
   const viewerCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const webcamCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const viewportShellRef = useRef<HTMLDivElement | null>(null);
   const decodingBusyRef = useRef(false);
+  const webcamBusyRef = useRef(false);
   const lastMouseMoveSentRef = useRef(0);
+  const lastNormCursorRef = useRef<{ nx: number; ny: number }>({ nx: 0.5, ny: 0.5 });
   const frameCounterRef = useRef({ frames: 0, bytes: 0, windowStart: performance.now() });
   const pingIntervalRef = useRef<number | null>(null);
   const pingSeqRef = useRef(0);
@@ -153,6 +257,12 @@ export function LiveStudioView({
   const nextAudioTimeRef = useRef(0);
   const audioThroughputRef = useRef({ bytes: 0, windowStart: performance.now() });
   const audioMeterRafRef = useRef<number | null>(null);
+  const autoClickTimerRef = useRef<number | null>(null);
+  const autoClickCountdownRef = useRef<number | null>(null);
+
+  const togglePanel = useCallback((id: StudioModuleId) => {
+    setOpenPanels((prev) => ({ ...prev, [id]: !prev[id] }));
+  }, []);
 
   const clientTabUrl = useMemo(() => {
     if (typeof window === 'undefined') return '?view=studio&client=1';
@@ -513,7 +623,21 @@ export function LiveStudioView({
     };
   }, [audioEnabled, stopAudioMeter]);
 
+  const stopAutoClicker = useCallback(() => {
+    if (autoClickTimerRef.current !== null) {
+      window.clearInterval(autoClickTimerRef.current);
+      autoClickTimerRef.current = null;
+    }
+    if (autoClickCountdownRef.current !== null) {
+      window.clearInterval(autoClickCountdownRef.current);
+      autoClickCountdownRef.current = null;
+    }
+    setAutoClickRunning(false);
+    setAutoClickRemainingSec(null);
+  }, []);
+
   const disconnectWs = useCallback(() => {
+    stopAutoClicker();
     stopRecording();
     stopAudioMeter();
     audioEnabledRef.current = false;
@@ -546,9 +670,19 @@ export function LiveStudioView({
     setDiagnosticsEnabled(false);
     setHostStats(null);
     setCpuHistory([]);
+    setProcesses([]);
+    setProcessTotal(0);
+    setProcessesAutoPoll(false);
+    setDevices([]);
+    setDevicesPlatform('');
+    setLoadingDevices(false);
+    setWebcamState(null);
+    setWebcamFrames(0);
+    setWebcamResolution({ w: 0, h: 0 });
+    setScheduleState(null);
     setFpsActual(0);
     setKbpsActual(0);
-  }, [stopAudioMeter, stopRecording]);
+  }, [stopAudioMeter, stopAutoClicker, stopRecording]);
 
   useEffect(() => {
     return () => {
@@ -562,12 +696,106 @@ export function LiveStudioView({
     ws.send(JSON.stringify({ type: 'host:stats-request' }));
   }, []);
 
+  const requestHostProcesses = useCallback(() => {
+    const ws = wsRef.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    setLoadingProcesses(true);
+    ws.send(JSON.stringify({ type: 'host:processes-request' }));
+  }, []);
+
+  const requestHostDevices = useCallback(() => {
+    const ws = wsRef.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    setLoadingDevices(true);
+    ws.send(JSON.stringify({ type: 'host:devices-request' }));
+  }, []);
+
+  const sendWebcamAction = useCallback(
+    (action: 'start' | 'stop' | 'snapshot', overrideDeviceId?: string) => {
+      const ws = wsRef.current;
+      if (!ws || ws.readyState !== WebSocket.OPEN || !hostConnected) {
+        setWebcamState({
+          type: 'host:webcam-state',
+          streaming: false,
+          error: 'Connect to a host PC first.',
+        });
+        return;
+      }
+      ws.send(
+        JSON.stringify({
+          type: 'host:webcam',
+          action,
+          deviceId: overrideDeviceId ?? selectedCamId,
+          fps: 10,
+        }),
+      );
+    },
+    [hostConnected, selectedCamId],
+  );
+
+  const saveWebcamSnapshot = useCallback(() => {
+    const canvas = webcamCanvasRef.current;
+    if (!canvas || webcamFrames === 0) return;
+    const url = canvas.toDataURL('image/png');
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `sub-webcam-${new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)}.png`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  }, [webcamFrames]);
+
+  const sendKillProcess = useCallback((pid: number, name?: string) => {
+    const ws = wsRef.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN || !hostConnected) return;
+    ws.send(JSON.stringify({ type: 'host:process-kill', pid, name }));
+    setConfirmKillPid(null);
+  }, [hostConnected]);
+
+  const sendScheduleCommand = useCallback(
+    (action: ScheduledMachineAction, overrideDelaySec?: number) => {
+      const ws = wsRef.current;
+      if (!ws || ws.readyState !== WebSocket.OPEN || !hostConnected) {
+        setWinApiFeedback({ ok: false, text: 'Connect to a live host PC first.' });
+        return;
+      }
+      const computedDelay =
+        overrideDelaySec !== undefined
+          ? overrideDelaySec
+          : Math.max(0, Math.round(scheduleValue * (scheduleUnit === 'min' ? 60 : 1)));
+      ws.send(JSON.stringify({ type: 'host:schedule', action, delaySec: computedDelay }));
+    },
+    [hostConnected, scheduleUnit, scheduleValue],
+  );
+
   useEffect(() => {
     if (!diagnosticsEnabled || wsState !== 'connected' || !hostConnected) return;
     requestHostStats();
     const timer = window.setInterval(requestHostStats, 1500);
     return () => window.clearInterval(timer);
   }, [diagnosticsEnabled, hostConnected, requestHostStats, wsState]);
+
+  useEffect(() => {
+    if (!openPanels.admintask || wsState !== 'connected' || !hostConnected) return;
+    requestHostProcesses();
+  }, [hostConnected, openPanels.admintask, requestHostProcesses, wsState]);
+
+  useEffect(() => {
+    if (!openPanels.devices || wsState !== 'connected' || !hostConnected) return;
+    requestHostDevices();
+  }, [hostConnected, openPanels.devices, requestHostDevices, wsState]);
+
+  useEffect(() => {
+    if (!processesAutoPoll || !openPanels.admintask || wsState !== 'connected' || !hostConnected) return;
+    const timer = window.setInterval(requestHostProcesses, 3000);
+    return () => window.clearInterval(timer);
+  }, [hostConnected, openPanels.admintask, processesAutoPoll, requestHostProcesses, wsState]);
+
+  useEffect(() => {
+    if (confirmKillPid === null) return;
+    const t = window.setTimeout(() => setConfirmKillPid(null), 3500);
+    return () => window.clearTimeout(t);
+  }, [confirmKillPid]);
 
   const updateThroughputStats = useCallback((bytesAdded: number) => {
     const now = performance.now();
@@ -691,6 +919,35 @@ export function LiveStudioView({
             return;
           }
 
+          if (pktType === WEBCAM_PACKET_TYPE) {
+            const camPkt = decodeWebcamPacket(event.data);
+            if (!camPkt) return;
+            setWebcamResolution({ w: camPkt.width, h: camPkt.height });
+            setWebcamFrames((n) => n + 1);
+            if (webcamBusyRef.current) return;
+            webcamBusyRef.current = true;
+            try {
+              const copy = new Uint8Array(camPkt.payload.byteLength);
+              copy.set(camPkt.payload);
+              const bitmap = await createImageBitmap(new Blob([copy]));
+              const camCanvas = webcamCanvasRef.current;
+              if (camCanvas) {
+                if (camCanvas.width !== camPkt.width || camCanvas.height !== camPkt.height) {
+                  camCanvas.width = camPkt.width;
+                  camCanvas.height = camPkt.height;
+                }
+                const ctx = camCanvas.getContext('2d');
+                ctx?.drawImage(bitmap, 0, 0, camCanvas.width, camCanvas.height);
+              }
+              bitmap.close();
+            } catch {
+              // Skip malformed webcam frame
+            } finally {
+              webcamBusyRef.current = false;
+            }
+            return;
+          }
+
           const packet = decodeFramePacket(event.data);
           if (!packet) return;
 
@@ -777,6 +1034,25 @@ export function LiveStudioView({
         } else if (msg.type === 'host:stats') {
           setHostStats(msg);
           setCpuHistory((prev) => [...prev.slice(-19), msg.cpuPercent]);
+        } else if (msg.type === 'host:processes') {
+          const pMsg = msg as HostProcessesMessage;
+          setProcesses(pMsg.processes);
+          setProcessTotal(pMsg.totalCount);
+          setProcessPlatform(pMsg.platform);
+          setLoadingProcesses(false);
+        } else if (msg.type === 'host:devices') {
+          const dMsg = msg as HostDevicesMessage;
+          setDevices(dMsg.devices);
+          setDevicesPlatform(dMsg.platform);
+          setLoadingDevices(false);
+          setSelectedCamId((prev) => {
+            if (prev && dMsg.devices.some((d) => d.kind === 'camera' && d.id === prev)) return prev;
+            return dMsg.devices.find((d) => d.kind === 'camera')?.id ?? prev;
+          });
+        } else if (msg.type === 'host:webcam-state') {
+          setWebcamState(msg as HostWebcamStateMessage);
+        } else if (msg.type === 'host:schedule-state') {
+          setScheduleState(msg as HostScheduleStateMessage);
         } else if (msg.type === 'session:error') {
           setErrorMsg(msg.message);
         }
@@ -825,15 +1101,13 @@ export function LiveStudioView({
     action: PointerInputMessage['action'],
     e: React.PointerEvent<HTMLCanvasElement> | React.WheelEvent<HTMLCanvasElement>,
   ) => {
-    if (!remoteMouseEnabled) return;
-    const ws = wsRef.current;
     const canvas = viewerCanvasRef.current;
-    if (!ws || ws.readyState !== WebSocket.OPEN || !canvas) return;
-
+    if (!canvas) return;
     const rect = canvas.getBoundingClientRect();
     if (rect.width === 0 || rect.height === 0) return;
     const x = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
     const y = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
+    lastNormCursorRef.current = { nx: x, ny: y };
 
     if (frameResolution.w > 0 && frameResolution.h > 0) {
       setCursorCoords({
@@ -841,6 +1115,18 @@ export function LiveStudioView({
         y: Math.round(y * frameResolution.h),
       });
     }
+
+    if (pickTargetMode) {
+      if (action === 'down') {
+        setAutoClickTarget({ nx: x, ny: y });
+        setPickTargetMode(false);
+      }
+      return;
+    }
+
+    if (!remoteMouseEnabled) return;
+    const ws = wsRef.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
 
     if (action === 'move') {
       const now = performance.now();
@@ -858,6 +1144,73 @@ export function LiveStudioView({
     };
     ws.send(JSON.stringify(payload));
   };
+
+  const fireAutoClickOnce = useCallback(() => {
+    const ws = wsRef.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    const pos = autoClickTarget ?? lastNormCursorRef.current;
+    const btn = autoClickButton === 'right' ? 2 : 0;
+    const sendClick = () => {
+      ws.send(JSON.stringify({ type: 'input:pointer', action: 'down', x: pos.nx, y: pos.ny, button: btn }));
+      ws.send(JSON.stringify({ type: 'input:pointer', action: 'up', x: pos.nx, y: pos.ny, button: btn }));
+    };
+    sendClick();
+    if (autoClickButton === 'double') {
+      window.setTimeout(() => {
+        if (ws.readyState === WebSocket.OPEN) sendClick();
+      }, 40);
+    }
+    setAutoClickCount((c) => c + 1);
+  }, [autoClickButton, autoClickTarget]);
+
+  const startAutoClicker = useCallback(() => {
+    const ws = wsRef.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN || !hostConnected) {
+      setErrorMsg('Connect to a live host PC before starting Auto Clicker.');
+      return;
+    }
+    stopAutoClicker();
+    const intervalMs = Math.max(25, Math.min(60000, Math.round(autoClickIntervalMs) || 250));
+    const durationSec = Math.max(0, Math.min(86400, Math.round(autoClickDurationSec) || 0));
+
+    setAutoClickCount(0);
+    setAutoClickRunning(true);
+    setAutoClickRemainingSec(durationSec > 0 ? durationSec : null);
+
+    fireAutoClickOnce();
+    autoClickTimerRef.current = window.setInterval(fireAutoClickOnce, intervalMs);
+
+    if (durationSec > 0) {
+      const endAt = Date.now() + durationSec * 1000;
+      autoClickCountdownRef.current = window.setInterval(() => {
+        const left = Math.max(0, Math.ceil((endAt - Date.now()) / 1000));
+        setAutoClickRemainingSec(left);
+        if (left <= 0) {
+          stopAutoClicker();
+        }
+      }, 250);
+    }
+  }, [autoClickDurationSec, autoClickIntervalMs, fireAutoClickOnce, hostConnected, stopAutoClicker]);
+
+  const filteredProcesses = useMemo(() => {
+    const q = processFilter.trim().toLowerCase();
+    if (!q) return processes;
+    return processes.filter(
+      (p) => p.name.toLowerCase().includes(q) || String(p.pid).includes(q),
+    );
+  }, [processFilter, processes]);
+
+  const cameraDevices = useMemo(
+    () => devices.filter((d) => d.kind === 'camera'),
+    [devices],
+  );
+
+  const filteredDevices = useMemo(() => {
+    if (deviceFilter === 'all') return devices;
+    if (deviceFilter === 'camera') return devices.filter((d) => d.kind === 'camera');
+    if (deviceFilter === 'audio') return devices.filter((d) => d.kind === 'microphone' || d.kind === 'audio-out');
+    return devices.filter((d) => d.kind === 'usb' || d.kind === 'disk' || d.kind === 'bluetooth');
+  }, [deviceFilter, devices]);
 
   const emitKey = useCallback(
     (
@@ -897,6 +1250,23 @@ export function LiveStudioView({
     ws.send(JSON.stringify({ type: 'host:command', command }));
     setWinApiFeedback({ ok: true, text: `Sent ${command}...` });
   }, [hostConnected]);
+
+  const sendPrank = useCallback(
+    (payload: Omit<HostPrankMessage, 'type'>) => {
+      const ws = wsRef.current;
+      if (!ws || ws.readyState !== WebSocket.OPEN) {
+        setWinApiFeedback({ ok: false, text: 'Connect to a host PC first.' });
+        return;
+      }
+      if (!hostConnected) {
+        setWinApiFeedback({ ok: false, text: 'No host PC connected to this session yet.' });
+        return;
+      }
+      ws.send(JSON.stringify({ type: 'host:prank', ...payload }));
+      setWinApiFeedback({ ok: true, text: `Sent ${payload.action}...` });
+    },
+    [hostConnected],
+  );
 
   // Global keyboard event listener for true remote keyboard control (keydown/keyup)
   useEffect(() => {
@@ -1213,47 +1583,15 @@ export function LiveStudioView({
         </div>
       </div>
 
-      {/* Mobile Section Tabs (compact 5-tab strip; hidden on lg+ desktop) */}
-      {!isStandaloneClient && (
-        <div className="lg:hidden grid grid-cols-5 gap-1">
-          {(
-            [
-              ['screen', 'Screen'],
-              ['winapi', 'Win32'],
-              ['audio', 'Audio'],
-              ['net', 'Net'],
-              ['sessions', activeSessions.length > 0 ? `Hosts (${activeSessions.length})` : 'Hosts'],
-            ] as const
-          ).map(([id, label]) => (
-            <button
-              key={id}
-              type="button"
-              onClick={() => setMobileTab(id)}
-              className={`min-h-[38px] px-1 py-1 text-[11px] font-semibold whitespace-nowrap truncate cursor-pointer ${
-                mobileTab === id ? 'sub7-nav-btn-active' : 'sub7-nav-btn'
-              }`}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
-      )}
-
       {errorMsg && (
         <div className="sub7-panel border-amber-400 bg-black px-3 py-2 text-xs text-amber-200">
           {errorMsg}
         </div>
       )}
 
-      {/* Main Viewport + Sidebar */}
+      {/* Main Viewport + Minimizable Sub7 Tool Modules */}
       <div className="grid gap-3 lg:grid-cols-12">
-        <div
-          className={
-            isStandaloneClient
-              ? 'lg:col-span-12'
-              : `lg:col-span-8 ${mobileTab === 'screen' ? 'block' : 'hidden lg:block'}`
-          }
-        >
+        <div className={isStandaloneClient ? 'lg:col-span-12' : 'lg:col-span-8'}>
           <div
             ref={viewportShellRef}
             className={`sub7-panel overflow-hidden flex flex-col ${
@@ -1476,6 +1814,25 @@ export function LiveStudioView({
                 } w-full cursor-crosshair bg-black object-contain touch-none focus:outline-none focus:border-[#737dff]`}
               />
 
+              {pickTargetMode && (
+                <div className="pointer-events-none absolute top-3 left-1/2 -translate-x-1/2 sub7-panel border-[#38bdf8] bg-[#06407a]/95 px-3 py-1.5 text-xs font-semibold text-white">
+                  Click / Tap anywhere on screen to pin Auto Clicker target
+                </div>
+              )}
+
+              {autoClickTarget && (openPanels.autoclicker || autoClickRunning) && !waitingForRealHost && (
+                <div
+                  style={{
+                    left: `${autoClickTarget.nx * 100}%`,
+                    top: `${autoClickTarget.ny * 100}%`,
+                  }}
+                  className="pointer-events-none absolute -translate-x-1/2 -translate-y-1/2"
+                  aria-hidden="true"
+                >
+                  <div className={`h-5 w-5 border-2 ${autoClickRunning ? 'border-[#38bdf8] animate-ping' : 'border-[#737dff]'}`} />
+                </div>
+              )}
+
               {waitingForRealHost && hostConnected && audioOnlyHost ? (
                 <div className="absolute inset-0 flex items-center justify-center p-4 bg-black/95">
                   <div className="sub7-panel w-full max-w-md overflow-hidden">
@@ -1669,604 +2026,1541 @@ export function LiveStudioView({
           </div>
         </div>
 
-        {/* Right Column: Session & Connection Details */}
+        {/* Right Column: Minimizable Tool Modules (all collapsed initially; click header bar to expand/minimize) */}
         {!isStandaloneClient && (
-          <div className="space-y-3 lg:col-span-4">
-            <div className={`sub7-panel overflow-hidden ${mobileTab === 'sessions' ? 'block' : 'hidden lg:block'}`}>
-              <div className="sub7-titlebar flex items-center gap-2 px-3 py-2">
-                <Server className="h-4 w-4 text-[#7dd3fc]" />
-                <h2 className="text-sm font-semibold text-white">
-                  {mode === 'nat-relay' ? 'Strict-NAT Bridge' : 'Direct LAN Host'}
-                </h2>
-              </div>
-              <div className="bg-black p-3 space-y-2.5">
-                <p className="hidden md:block text-xs leading-relaxed text-zinc-300">
-                  {mode === 'nat-relay'
-                    ? 'Your PC runs agent-nat.mjs, captures the full physical monitor via node-screenshots, injects OS mouse/keyboard input via koffi (DPI-aware Win32 / X11 / CoreGraphics), and bridges outbound over port 443.'
-                    : 'Connects directly from this Remote Browser to desktop-host.mjs on your LAN or tunnel with zero relay hop.'}
-                </p>
-                <div className="md:border-t md:border-[#0284c7]/50 md:pt-2.5 space-y-1.5 text-xs text-zinc-400">
-                  <div className="flex justify-between gap-2">
-                    <span className="shrink-0">Bridge WS</span>
-                    <span className="font-mono text-[#38bdf8] truncate">{defaultRelayWsUrl}</span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span>Peer ID</span>
-                    <span className="font-mono text-white">{peerId ?? '—'}</span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span>Mouse Cadence</span>
-                    <span className="font-mono text-white">60 Hz (16 ms)</span>
-                  </div>
+          <div className="space-y-2 lg:col-span-4">
+            {/* 1. Funny Module (CD Tray, Screen Rotate, Beep, Mute, Prank Combo) */}
+            <div className="sub7-panel overflow-hidden">
+              <div
+                role="button"
+                tabIndex={0}
+                aria-expanded={openPanels.funny}
+                onClick={() => togglePanel('funny')}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    togglePanel('funny');
+                  }
+                }}
+                className="sub7-titlebar flex items-center justify-between gap-2 px-3 py-2 cursor-pointer select-none"
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <Smile className="h-4 w-4 text-[#7dd3fc] shrink-0" />
+                  <h2 className="text-sm font-semibold text-white truncate">Funny</h2>
                 </div>
-                {onNavigateToAgents && (
-                  <button
-                    type="button"
-                    onClick={onNavigateToAgents}
-                    className="sub7-btn w-full min-h-[38px] md:min-h-0 px-3 py-1.5 text-xs font-medium cursor-pointer"
-                  >
-                    {mode === 'nat-relay'
-                      ? 'Configure agent-nat.mjs →'
-                      : 'Configure desktop-host.mjs →'}
-                  </button>
-                )}
-              </div>
-            </div>
-
-            {/* Host System Audio (Web Audio API + Audio-Only Build) */}
-            <div className={`sub7-panel overflow-hidden ${mobileTab === 'audio' ? 'block' : 'hidden lg:block'}`}>
-              <div className="sub7-titlebar flex items-center justify-between gap-2 px-3 py-2">
-                <div className="flex items-center gap-2">
-                  {audioEnabled ? (
-                    <Volume2 className="h-4 w-4 text-[#7dd3fc]" />
-                  ) : (
-                    <VolumeX className="h-4 w-4 text-zinc-200" />
-                  )}
-                  <h2 className="text-sm font-semibold text-white">Host System Audio</h2>
+                <div className="flex items-center gap-2 shrink-0">
+                  <span className="font-mono text-[11px] text-[#7dd3fc]">CD · Rotate · Beep</span>
+                  {openPanels.funny ? <Minus className="h-3.5 w-3.5 text-white" /> : <Plus className="h-3.5 w-3.5 text-white" />}
                 </div>
-                <span
-                  className={`font-mono text-[11px] font-semibold ${
-                    audioEnabled && hostAudioStreaming
-                      ? 'text-[#7dd3fc]'
-                      : audioEnabled
-                        ? 'text-amber-300'
-                        : 'text-zinc-300'
-                  }`}
-                >
-                  {audioEnabled ? (hostAudioStreaming ? 'PLAYING' : 'LISTENING') : 'MUTED'}
-                </span>
               </div>
 
-              <div className="bg-black p-3 space-y-2.5">
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.currentTarget.blur();
-                      void toggleAudio();
-                    }}
-                    disabled={wsState !== 'connected'}
-                    className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40 ${
-                      audioEnabled ? 'sub7-btn-active' : 'sub7-btn'
-                    }`}
-                  >
-                    {audioEnabled ? <Volume2 className="h-3.5 w-3.5" /> : <VolumeX className="h-3.5 w-3.5" />}
-                    <span>{audioEnabled ? 'Audio Stream: ON' : 'Enable Web Audio'}</span>
-                  </button>
-
-                  <div className="flex-1 space-y-1">
-                    <div className="flex justify-between font-mono text-[10px] text-zinc-300">
-                      <span>Gain {audioVolume}%</span>
-                      <span>{audioKbps > 0 ? `${audioKbps} kbps` : audioCapable ? '0x02 PCM' : 'Standby'}</span>
-                    </div>
-                    <input
-                      type="range"
-                      aria-label="Remote audio volume"
-                      min={0}
-                      max={100}
-                      value={audioVolume}
-                      onChange={(e) => setAudioVolume(Number(e.target.value))}
-                      className="w-full h-1.5 accent-[#737dff] cursor-pointer"
-                    />
-                  </div>
-                </div>
-
-                {/* Live RMS Meter */}
-                <div className="space-y-1">
-                  <div className="sub7-well h-2 w-full overflow-hidden">
-                    <div
-                      style={{ width: `${audioEnabled ? audioLevel : 0}%` }}
-                      className="h-full bg-[#38bdf8] transition-all duration-75"
-                    />
-                  </div>
-                  <div className="flex items-center justify-between text-[11px] text-zinc-400">
-                    <span className="truncate font-mono">{audioFormatLabel}</span>
+              {openPanels.funny && (
+                <div className="bg-black p-3 space-y-2.5">
+                  <div className="grid grid-cols-2 gap-1.5">
                     <button
                       type="button"
-                      onClick={handleDownloadAudioAgent}
-                      className="font-mono text-[#38bdf8] hover:text-[#7dd3fc] underline whitespace-nowrap shrink-0 cursor-pointer"
+                      onClick={() => sendWinApiCommand('cd:open')}
+                      className="sub7-nav-btn inline-flex min-h-[38px] md:min-h-0 items-center justify-center gap-1.5 px-2 py-1.5 text-xs cursor-pointer"
                     >
-                      audio-host.mjs
+                      <Disc className="h-3.5 w-3.5" />
+                      <span>Open CD Tray</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => sendWinApiCommand('cd:close')}
+                      className="sub7-nav-btn inline-flex min-h-[38px] md:min-h-0 items-center justify-center gap-1.5 px-2 py-1.5 text-xs cursor-pointer"
+                    >
+                      <Disc className="h-3.5 w-3.5" />
+                      <span>Close CD Tray</span>
                     </button>
                   </div>
+
+                  <div>
+                    <div className="mb-1 text-[10px] font-mono uppercase text-zinc-400">Rotate Screen</div>
+                    <div className="grid grid-cols-4 gap-1.5">
+                      {([
+                        ['screen:rotate-0', '0°'],
+                        ['screen:rotate-90', '90°'],
+                        ['screen:rotate-180', '180°'],
+                        ['screen:rotate-270', '270°'],
+                      ] as const).map(([cmd, label]) => (
+                        <button
+                          key={cmd}
+                          type="button"
+                          onClick={() => sendWinApiCommand(cmd)}
+                          className="sub7-nav-btn inline-flex min-h-[38px] md:min-h-0 items-center justify-center gap-1 px-2 py-1.5 font-mono text-xs cursor-pointer"
+                        >
+                          <RotateCw className="h-3 w-3" />
+                          <span>{label}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-3 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => sendWinApiCommand('win:beep')}
+                      className="sub7-nav-btn inline-flex min-h-[38px] md:min-h-0 items-center justify-center gap-1 px-2 py-1.5 text-xs cursor-pointer"
+                    >
+                      <Bell className="h-3.5 w-3.5" />
+                      <span>Beep</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => sendWinApiCommand('win:mute')}
+                      className="sub7-nav-btn inline-flex min-h-[38px] md:min-h-0 items-center justify-center gap-1 px-2 py-1.5 text-xs cursor-pointer"
+                    >
+                      <VolumeX className="h-3.5 w-3.5" />
+                      <span>Mute</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        sendWinApiCommand('screen:rotate-180');
+                        sendWinApiCommand('win:beep');
+                      }}
+                      className="sub7-nav-btn inline-flex min-h-[38px] md:min-h-0 items-center justify-center gap-1 px-2 py-1.5 text-xs cursor-pointer"
+                    >
+                      <RotateCw className="h-3.5 w-3.5" />
+                      <span>Flip+Beep</span>
+                    </button>
+                  </div>
+
+                  {winApiFeedback && (
+                    <div
+                      className={`sub7-well px-2.5 py-1.5 font-mono text-[11px] ${
+                        winApiFeedback.ok
+                          ? 'border-[#38bdf8] text-[#7dd3fc]'
+                          : 'border-amber-400 text-amber-200'
+                      }`}
+                    >
+                      {winApiFeedback.text}
+                    </div>
+                  )}
                 </div>
-              </div>
+              )}
             </div>
 
-            {/* Real-Time Network Latency (Ping) Monitor */}
-            <div className={`sub7-panel overflow-hidden ${mobileTab === 'net' ? 'block' : 'hidden lg:block'}`}>
-              <div className="sub7-titlebar flex items-center justify-between gap-2 px-3 py-2">
-                <div className="flex items-center gap-2">
-                  <Activity className={`h-4 w-4 ${latencyStats.tier.textClass}`} />
-                  <h2 className="text-sm font-semibold text-white">Network Latency (Ping)</h2>
+            {/* 2. Pranks (Desktop hello.txt, Host Joke Sounds, Fake BSOD, Interesting OS APIs) */}
+            <div className="sub7-panel overflow-hidden">
+              <div
+                role="button"
+                tabIndex={0}
+                aria-expanded={openPanels.pranks}
+                onClick={() => togglePanel('pranks')}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    togglePanel('pranks');
+                  }
+                }}
+                className="sub7-titlebar flex items-center justify-between gap-2 px-3 py-2 cursor-pointer select-none"
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <Flame className="h-4 w-4 text-[#7dd3fc] shrink-0" />
+                  <h2 className="text-sm font-semibold text-white truncate">Pranks</h2>
                 </div>
-                <div className="flex items-center gap-2">
-                  <span className={`font-mono text-[11px] font-semibold ${latencyStats.tier.textClass}`}>
-                    {latencyStats.tier.label}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.currentTarget.blur();
-                      sendPing();
-                    }}
-                    disabled={wsState !== 'connected'}
-                    className="sub7-btn px-2 py-0.5 font-mono text-[11px] disabled:opacity-40 cursor-pointer"
-                  >
-                    Ping
-                  </button>
+                <div className="flex items-center gap-2 shrink-0">
+                  <span className="font-mono text-[11px] text-[#7dd3fc]">hello.txt · Sound · BSOD</span>
+                  {openPanels.pranks ? <Minus className="h-3.5 w-3.5 text-white" /> : <Plus className="h-3.5 w-3.5 text-white" />}
                 </div>
               </div>
 
-              <div className="bg-black p-3 space-y-2.5">
-                {/* Rolling 32-sample RTT Bar Chart */}
-                <div className="sub7-well p-2 space-y-1">
-                  <div className="flex items-center justify-between font-mono text-[10px] text-zinc-400">
-                    <span>1s probe · {latencyHistory.length}/{MAX_PING_HISTORY} samples</span>
-                    <span>0–{latencyStats.scaleCeiling} ms</span>
-                  </div>
-                  <svg
-                    viewBox="0 0 320 64"
-                    className="h-16 w-full overflow-visible"
-                    role="img"
-                    aria-label="Real-time WebSocket ping latency history"
-                  >
-                    {/* 50ms & 120ms reference lines */}
-                    {[50, 120].map((refMs) => {
-                      if (refMs >= latencyStats.scaleCeiling) return null;
-                      const y = 64 - (refMs / latencyStats.scaleCeiling) * 60;
-                      return (
-                        <line
-                          key={refMs}
-                          x1={0}
-                          y1={y}
-                          x2={320}
-                          y2={y}
-                          stroke={refMs === 50 ? 'rgba(56,189,248,0.28)' : 'rgba(245,158,11,0.28)'}
-                          strokeDasharray="3 3"
-                          strokeWidth={1}
+              {openPanels.pranks && (
+                <div className="bg-black p-3 space-y-3">
+                  {/* Desktop hello.txt */}
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[10px] font-mono uppercase text-[#7dd3fc]">Desktop hello.txt</span>
+                      <div className="flex items-center gap-1">
+                        {([
+                          ['Matrix', '>>> MATRIX NODE 0x7 <<<\nWake up, Neo...\nFollow the white rabbit.'],
+                          ['Hacker', 'root@host:~# whoami\n> owned_by_sub_v1\nLeave 2 pizzas under desk.'],
+                          ['Clean', 'Hello from sub Remote Control!\nHave an awesome day :)'],
+                        ] as const).map(([label, preset]) => (
+                          <button
+                            key={label}
+                            type="button"
+                            onClick={() => setHelloText(preset)}
+                            className="sub7-btn px-1.5 py-0.5 font-mono text-[10px] cursor-pointer"
+                          >
+                            {label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                    <textarea
+                      rows={2}
+                      value={helloText}
+                      onChange={(e) => setHelloText(e.target.value)}
+                      className="sub7-well w-full px-2 py-1 font-mono text-[11px] text-white focus:border-[#737dff] focus:outline-none"
+                    />
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="inline-flex items-center gap-1.5 text-[11px] text-zinc-300 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={helloOpenAfter}
+                          onChange={(e) => setHelloOpenAfter(e.target.checked)}
+                          className="accent-[#737dff]"
                         />
-                      );
-                    })}
+                        <span>Auto-open</span>
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          sendPrank({ action: 'prank:desktop-file', text: helloText, openFile: helloOpenAfter })
+                        }
+                        className="sub7-btn-active inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold cursor-pointer"
+                      >
+                        <FileText className="h-3.5 w-3.5" />
+                        <span>Create hello.txt</span>
+                      </button>
+                    </div>
+                  </div>
 
-                    {Array.from({ length: MAX_PING_HISTORY }).map((_, idx) => {
-                      const offset = MAX_PING_HISTORY - latencyHistory.length;
-                      const sample = idx >= offset ? latencyHistory[idx - offset] : null;
-                      const x = idx * 10 + 1;
-                      if (!sample) {
+                  {/* Joke Sounds on Remote Host */}
+                  <div className="border-t border-[#0284c7]/40 pt-2 space-y-1.5">
+                    <div className="text-[10px] font-mono uppercase text-[#7dd3fc]">
+                      Joke Sounds (Host Speakers WAV Synth)
+                    </div>
+                    <div className="grid grid-cols-3 gap-1.5">
+                      {([
+                        ['fanfare', 'Fanfare'],
+                        ['error', 'XP Error'],
+                        ['siren', 'Red Siren'],
+                        ['modem', '56k Modem'],
+                        ['trombone', 'Sad Horn'],
+                      ] as const).map(([id, label]) => (
+                        <button
+                          key={id}
+                          type="button"
+                          onClick={() => sendPrank({ action: 'prank:sound', soundId: id as PrankSoundId })}
+                          className="sub7-nav-btn inline-flex items-center justify-center gap-1 px-2 py-1.5 text-[11px] cursor-pointer"
+                        >
+                          <Volume2 className="h-3 w-3 shrink-0" />
+                          <span className="truncate">{label}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Fake BSOD Error */}
+                  <div className="border-t border-[#0284c7]/40 pt-2 space-y-1.5">
+                    <div className="text-[10px] font-mono uppercase text-[#7dd3fc]">
+                      Fake Blue Screen Error (Esc / Click Exits)
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="text"
+                        value={bsodCode}
+                        onChange={(e) => setBsodCode(e.target.value)}
+                        placeholder="STOP_CODE"
+                        className="sub7-well min-w-0 flex-1 px-2 py-1 font-mono text-xs text-white focus:border-[#737dff] focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => sendPrank({ action: 'prank:bsod', text: bsodCode })}
+                        className="sub7-btn-active px-2.5 py-1 text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        Trigger BSOD
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => sendPrank({ action: 'prank:bsod-close' })}
+                        className="sub7-btn px-2 py-1 text-xs text-zinc-200 whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        Dismiss
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Interesting OS APIs: TTS Speech, MessageBoxW, SwapMouseButton, Open URL */}
+                  <div className="border-t border-[#0284c7]/40 pt-2 space-y-2">
+                    <div className="text-[10px] font-mono uppercase text-[#7dd3fc]">
+                      Interesting OS APIs
+                    </div>
+
+                    {/* Speech Synthesis (SAPI.SpVoice / say / espeak) */}
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="text"
+                        value={ttsText}
+                        onChange={(e) => setTtsText(e.target.value)}
+                        placeholder="Text for PC voice..."
+                        className="sub7-well min-w-0 flex-1 px-2 py-1 font-mono text-[11px] text-white focus:border-[#737dff] focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => sendPrank({ action: 'prank:tts', text: ttsText })}
+                        className="sub7-nav-btn inline-flex items-center gap-1 px-2 py-1 text-[11px] whitespace-nowrap shrink-0 cursor-pointer"
+                        title="SAPI.SpVoice / macOS say / espeak"
+                      >
+                        <Volume2 className="h-3 w-3" />
+                        <span>Speak TTS</span>
+                      </button>
+                    </div>
+
+                    {/* Win32 MessageBox / OS Alert */}
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="text"
+                        value={msgBoxText}
+                        onChange={(e) => setMsgBoxText(e.target.value)}
+                        placeholder="Alert popup text..."
+                        className="sub7-well min-w-0 flex-1 px-2 py-1 font-mono text-[11px] text-white focus:border-[#737dff] focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => sendPrank({ action: 'prank:msgbox', title: 'Windows Notice', text: msgBoxText })}
+                        className="sub7-nav-btn inline-flex items-center gap-1 px-2 py-1 text-[11px] whitespace-nowrap shrink-0 cursor-pointer"
+                        title="user32.dll MessageBoxW / osascript / zenity"
+                      >
+                        <MessageSquareWarning className="h-3 w-3" />
+                        <span>MsgBox</span>
+                      </button>
+                    </div>
+
+                    {/* Open URL */}
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="text"
+                        value={prankUrl}
+                        onChange={(e) => setPrankUrl(e.target.value)}
+                        placeholder="https://..."
+                        className="sub7-well min-w-0 flex-1 px-2 py-1 font-mono text-[11px] text-white focus:border-[#737dff] focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => sendPrank({ action: 'prank:open-url', text: prankUrl })}
+                        className="sub7-nav-btn inline-flex items-center gap-1 px-2 py-1 text-[11px] whitespace-nowrap shrink-0 cursor-pointer"
+                        title="ShellExecute / open / xdg-open"
+                      >
+                        <Globe className="h-3 w-3" />
+                        <span>Open URL</span>
+                      </button>
+                    </div>
+
+                    {/* SwapMouseButton */}
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => sendPrank({ action: 'prank:swap-mouse' })}
+                        className="sub7-nav-btn inline-flex items-center justify-center gap-1 px-2 py-1.5 text-[11px] cursor-pointer"
+                        title="user32.dll SwapMouseButton(true)"
+                      >
+                        <MousePointer className="h-3 w-3" />
+                        <span>Swap L/R Mouse</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => sendPrank({ action: 'prank:restore-mouse' })}
+                        className="sub7-nav-btn inline-flex items-center justify-center gap-1 px-2 py-1.5 text-[11px] cursor-pointer"
+                        title="user32.dll SwapMouseButton(false)"
+                      >
+                        <MousePointer className="h-3 w-3" />
+                        <span>Restore Mouse</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {winApiFeedback && (
+                    <div
+                      className={`sub7-well px-2.5 py-1.5 font-mono text-[11px] ${
+                        winApiFeedback.ok
+                          ? 'border-[#38bdf8] text-[#7dd3fc]'
+                          : 'border-amber-400 text-amber-200'
+                      }`}
+                    >
+                      {winApiFeedback.text}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {/* 2. Time Interval (Scheduled Shutdown / Restart / Sleep / Lock / Display Off) */}
+            <div className="sub7-panel overflow-hidden">
+              <div
+                role="button"
+                tabIndex={0}
+                aria-expanded={openPanels.timers}
+                onClick={() => togglePanel('timers')}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    togglePanel('timers');
+                  }
+                }}
+                className="sub7-titlebar flex items-center justify-between gap-2 px-3 py-2 cursor-pointer select-none"
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <Timer className={`h-4 w-4 shrink-0 ${scheduleState?.active ? 'text-amber-300 animate-pulse' : 'text-[#7dd3fc]'}`} />
+                  <h2 className="text-sm font-semibold text-white truncate">Time Interval</h2>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <span className={`font-mono text-[11px] tabular-nums ${scheduleState?.active ? 'text-amber-300 font-semibold' : 'text-[#7dd3fc]'}`}>
+                    {scheduleState?.active
+                      ? `${formatDuration(scheduleState.remainingSec)}`
+                      : `${scheduleValue}${scheduleUnit === 'min' ? 'm' : 's'}`}
+                  </span>
+                  {openPanels.timers ? <Minus className="h-3.5 w-3.5 text-white" /> : <Plus className="h-3.5 w-3.5 text-white" />}
+                </div>
+              </div>
+
+              {openPanels.timers && (
+                <div className="bg-black p-3 space-y-2.5">
+                  <div className="flex items-center gap-1.5">
+                    <label htmlFor="schedule-delay" className="text-xs text-zinc-400 shrink-0">
+                      Delay
+                    </label>
+                    <input
+                      id="schedule-delay"
+                      type="number"
+                      min={0}
+                      max={1440}
+                      value={scheduleValue}
+                      onChange={(e) => setScheduleValue(Math.max(0, Math.min(1440, Number(e.target.value) || 0)))}
+                      className="sub7-well w-20 px-2 py-1 font-mono text-xs text-white tabular-nums focus:border-[#737dff] focus:outline-none"
+                    />
+                    <div className="grid grid-cols-2 gap-1">
+                      <button
+                        type="button"
+                        onClick={() => setScheduleUnit('sec')}
+                        className={`px-2 py-1 font-mono text-xs cursor-pointer ${scheduleUnit === 'sec' ? 'sub7-btn-active' : 'sub7-btn'}`}
+                      >
+                        sec
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setScheduleUnit('min')}
+                        className={`px-2 py-1 font-mono text-xs cursor-pointer ${scheduleUnit === 'min' ? 'sub7-btn-active' : 'sub7-btn'}`}
+                      >
+                        min
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-6 gap-1">
+                    {([
+                      [0, 'sec', 'Now'],
+                      [10, 'sec', '10s'],
+                      [30, 'sec', '30s'],
+                      [1, 'min', '1m'],
+                      [5, 'min', '5m'],
+                      [15, 'min', '15m'],
+                    ] as const).map(([val, unit, label]) => (
+                      <button
+                        key={label}
+                        type="button"
+                        onClick={() => {
+                          setScheduleValue(val);
+                          setScheduleUnit(unit);
+                        }}
+                        className={`py-1 font-mono text-[11px] cursor-pointer ${
+                          scheduleValue === val && scheduleUnit === unit ? 'sub7-btn-active' : 'sub7-btn'
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => sendScheduleCommand('power:shutdown')}
+                      className="sub7-nav-btn inline-flex min-h-[36px] items-center justify-center gap-1.5 px-2 py-1.5 text-xs text-rose-300 cursor-pointer"
+                    >
+                      <Power className="h-3.5 w-3.5" />
+                      <span>Shutdown PC</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => sendScheduleCommand('power:restart')}
+                      className="sub7-nav-btn inline-flex min-h-[36px] items-center justify-center gap-1.5 px-2 py-1.5 text-xs text-amber-200 cursor-pointer"
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" />
+                      <span>Restart PC</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => sendScheduleCommand('power:sleep')}
+                      className="sub7-nav-btn inline-flex min-h-[36px] items-center justify-center gap-1.5 px-2 py-1.5 text-xs cursor-pointer"
+                    >
+                      <Clock className="h-3.5 w-3.5" />
+                      <span>Sleep / Suspend</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => sendScheduleCommand('win:lock')}
+                      className="sub7-nav-btn inline-flex min-h-[36px] items-center justify-center gap-1.5 px-2 py-1.5 text-xs cursor-pointer"
+                    >
+                      <Lock className="h-3.5 w-3.5" />
+                      <span>Lock Screen</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => sendScheduleCommand('win:monitor-off')}
+                      className="sub7-nav-btn inline-flex min-h-[36px] items-center justify-center gap-1.5 px-2 py-1.5 text-xs cursor-pointer"
+                    >
+                      <MonitorOff className="h-3.5 w-3.5" />
+                      <span>Monitor Off</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => sendScheduleCommand('win:mute')}
+                      className="sub7-nav-btn inline-flex min-h-[36px] items-center justify-center gap-1.5 px-2 py-1.5 text-xs cursor-pointer"
+                    >
+                      <VolumeX className="h-3.5 w-3.5" />
+                      <span>Mute Audio</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => sendScheduleCommand('screen:rotate-0')}
+                      className="sub7-nav-btn inline-flex min-h-[36px] items-center justify-center gap-1.5 px-2 py-1.5 text-xs cursor-pointer"
+                    >
+                      <RotateCw className="h-3.5 w-3.5" />
+                      <span>Reset Rot 0°</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => sendScheduleCommand('agent:disconnect')}
+                      className="sub7-nav-btn inline-flex min-h-[36px] items-center justify-center gap-1.5 px-2 py-1.5 text-xs cursor-pointer"
+                    >
+                      <Square className="h-3.5 w-3.5" />
+                      <span>Stop Host Agent</span>
+                    </button>
+                  </div>
+
+                  {scheduleState && (
+                    <div
+                      className={`sub7-well flex items-center justify-between gap-2 px-2.5 py-1.5 font-mono text-[11px] ${
+                        scheduleState.active ? 'border-amber-400 text-amber-200' : 'border-[#38bdf8] text-[#7dd3fc]'
+                      }`}
+                    >
+                      <span className="truncate">
+                        {scheduleState.active
+                          ? `${scheduleState.action} in ${formatDuration(scheduleState.remainingSec)}`
+                          : scheduleState.detail}
+                      </span>
+                      {scheduleState.active && (
+                        <button
+                          type="button"
+                          onClick={() => sendScheduleCommand('power:abort', 0)}
+                          className="sub7-btn px-2 py-0.5 text-[11px] text-rose-300 shrink-0 cursor-pointer"
+                        >
+                          Abort
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {/* 3. Admin-Task (Remote Process Monitoring & Kill) */}
+            <div className="sub7-panel overflow-hidden">
+              <div
+                role="button"
+                tabIndex={0}
+                aria-expanded={openPanels.admintask}
+                onClick={() => togglePanel('admintask')}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    togglePanel('admintask');
+                  }
+                }}
+                className="sub7-titlebar flex items-center justify-between gap-2 px-3 py-2 cursor-pointer select-none"
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <ListChecks className="h-4 w-4 text-[#7dd3fc] shrink-0" />
+                  <h2 className="text-sm font-semibold text-white truncate">Admin-Task</h2>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <span className="font-mono text-[11px] text-[#7dd3fc] tabular-nums">
+                    {processTotal > 0 ? `${processTotal} proc` : 'Processes'}
+                  </span>
+                  {openPanels.admintask && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        requestHostProcesses();
+                      }}
+                      disabled={wsState !== 'connected' || !hostConnected}
+                      className="sub7-btn inline-flex items-center gap-1 px-1.5 py-0.5 text-[11px] disabled:opacity-40 cursor-pointer"
+                    >
+                      <RefreshCw className={`h-3 w-3 ${loadingProcesses ? 'animate-spin' : ''}`} />
+                    </button>
+                  )}
+                  {openPanels.admintask ? <Minus className="h-3.5 w-3.5 text-white" /> : <Plus className="h-3.5 w-3.5 text-white" />}
+                </div>
+              </div>
+
+              {openPanels.admintask && (
+                <div className="bg-black p-3 space-y-2">
+                  <div className="flex items-center gap-1.5">
+                    <div className="relative flex-1 min-w-0">
+                      <Search className="pointer-events-none absolute left-2 top-1/2 h-3 w-3 -translate-y-1/2 text-zinc-500" />
+                      <input
+                        type="text"
+                        value={processFilter}
+                        onChange={(e) => setProcessFilter(e.target.value)}
+                        placeholder="Filter name or PID..."
+                        className="sub7-well w-full pl-6 pr-2 py-1 font-mono text-xs text-white focus:border-[#737dff] focus:outline-none"
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setProcessesAutoPoll((v) => !v)}
+                      className={`px-2 py-1 font-mono text-[11px] whitespace-nowrap shrink-0 cursor-pointer ${
+                        processesAutoPoll ? 'sub7-btn-active' : 'sub7-btn'
+                      }`}
+                    >
+                      Auto 3s
+                    </button>
+                  </div>
+
+                  {!hostConnected ? (
+                    <p className="font-mono text-[11px] text-zinc-400 py-1">
+                      Connect to a host PC to inspect &amp; kill running processes.
+                    </p>
+                  ) : filteredProcesses.length === 0 ? (
+                    <p className="font-mono text-[11px] text-zinc-400 py-1">
+                      {loadingProcesses ? 'Loading host processes...' : 'No matching processes.'}
+                    </p>
+                  ) : (
+                    <div className="sub7-well max-h-56 overflow-y-auto divide-y divide-[#0284c7]/30 font-mono text-[11px]">
+                      {filteredProcesses.slice(0, 80).map((proc) => {
+                        const armed = confirmKillPid === proc.pid;
                         return (
-                          <rect
-                            key={idx}
-                            x={x}
-                            y={60}
-                            width={7}
-                            height={4}
-                            fill="rgba(127,135,148,0.35)"
+                          <div key={proc.pid} className="flex items-center justify-between gap-2 px-2 py-1.5 hover:bg-[#06407a]/35">
+                            <div className="min-w-0 flex-1">
+                              <div className="truncate text-white">{proc.name}</div>
+                              <div className="text-[10px] text-zinc-400 tabular-nums">
+                                PID {proc.pid} · {proc.memMb.toFixed(1)} MB
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (armed) sendKillProcess(proc.pid, proc.name);
+                                else setConfirmKillPid(proc.pid);
+                              }}
+                              className={`inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-semibold shrink-0 cursor-pointer ${
+                                armed ? 'sub7-btn-active border-rose-400 text-rose-200' : 'sub7-btn text-zinc-200 hover:text-rose-300'
+                              }`}
+                            >
+                              <Trash2 className="h-3 w-3" />
+                              <span>{armed ? 'Sure?' : 'Kill'}</span>
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {processPlatform && (
+                    <div className="flex items-center justify-between font-mono text-[10px] text-zinc-400">
+                      <span>{processPlatform}</span>
+                      <span>Top {Math.min(80, filteredProcesses.length)} by RAM</span>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {/* 4. Remote Devices (Webcam Live/Snap, Microphones, USB, Disks, Bluetooth) */}
+            <div className="sub7-panel overflow-hidden">
+              <div
+                role="button"
+                tabIndex={0}
+                aria-expanded={openPanels.devices}
+                onClick={() => togglePanel('devices')}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    togglePanel('devices');
+                  }
+                }}
+                className="sub7-titlebar flex items-center justify-between gap-2 px-3 py-2 cursor-pointer select-none"
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <Webcam className={`h-4 w-4 shrink-0 ${webcamState?.streaming ? 'text-rose-400 animate-pulse' : 'text-[#7dd3fc]'}`} />
+                  <h2 className="text-sm font-semibold text-white truncate">Remote Devices</h2>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <span className={`font-mono text-[11px] tabular-nums ${webcamState?.streaming ? 'text-rose-300 font-semibold' : 'text-[#7dd3fc]'}`}>
+                    {webcamState?.streaming ? 'CAM LIVE' : devices.length > 0 ? `${devices.length} dev` : 'Webcam · USB'}
+                  </span>
+                  {openPanels.devices && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        requestHostDevices();
+                      }}
+                      disabled={wsState !== 'connected' || !hostConnected}
+                      className="sub7-btn inline-flex items-center gap-1 px-1.5 py-0.5 text-[11px] disabled:opacity-40 cursor-pointer"
+                      title="Scan remote hardware devices"
+                    >
+                      <RefreshCw className={`h-3 w-3 ${loadingDevices ? 'animate-spin' : ''}`} />
+                    </button>
+                  )}
+                  {openPanels.devices ? <Minus className="h-3.5 w-3.5 text-white" /> : <Plus className="h-3.5 w-3.5 text-white" />}
+                </div>
+              </div>
+
+              {openPanels.devices && (
+                <div className="bg-black p-3 space-y-2.5">
+                  {/* Webcam Capture Controls */}
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between gap-1.5">
+                      <span className="text-[10px] font-mono uppercase text-[#7dd3fc]">Webcam Access</span>
+                      <span className="font-mono text-[10px] text-zinc-400 tabular-nums">
+                        {webcamResolution.w > 0 ? `${webcamResolution.w}×${webcamResolution.h} · ${webcamFrames}f` : 'Standby'}
+                      </span>
+                    </div>
+
+                    <div className="flex items-center gap-1.5">
+                      <select
+                        aria-label="Select remote camera"
+                        value={selectedCamId}
+                        onChange={(e) => setSelectedCamId(e.target.value)}
+                        className="sub7-well min-w-0 flex-1 px-2 py-1 font-mono text-[11px] text-white focus:border-[#737dff] focus:outline-none cursor-pointer"
+                      >
+                        {cameraDevices.length === 0 ? (
+                          <option value="" className="bg-black text-white">Default Camera (Auto)</option>
+                        ) : (
+                          cameraDevices.map((cam) => (
+                            <option key={cam.id} value={cam.id} className="bg-black text-white">
+                              {cam.name}
+                            </option>
+                          ))
+                        )}
+                      </select>
+
+                      {webcamState?.streaming ? (
+                        <button
+                          type="button"
+                          onClick={() => sendWebcamAction('stop')}
+                          className="sub7-btn inline-flex items-center gap-1 border-rose-400 px-2.5 py-1 text-[11px] font-semibold text-rose-300 whitespace-nowrap shrink-0 cursor-pointer"
+                        >
+                          <VideoOff className="h-3.5 w-3.5" />
+                          <span>Stop</span>
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={wsState !== 'connected' || !hostConnected}
+                          onClick={() => sendWebcamAction('start')}
+                          className="sub7-btn-active inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap shrink-0 disabled:opacity-40 cursor-pointer"
+                        >
+                          <Video className="h-3.5 w-3.5" />
+                          <span>Stream</span>
+                        </button>
+                      )}
+
+                      <button
+                        type="button"
+                        disabled={wsState !== 'connected' || !hostConnected}
+                        onClick={() => sendWebcamAction('snapshot')}
+                        className="sub7-nav-btn inline-flex items-center gap-1 px-2 py-1 text-[11px] whitespace-nowrap shrink-0 disabled:opacity-40 cursor-pointer"
+                        title="Capture single webcam photo"
+                      >
+                        <Camera className="h-3.5 w-3.5" />
+                        <span>Snap</span>
+                      </button>
+
+                      {webcamFrames > 0 && (
+                        <button
+                          type="button"
+                          onClick={saveWebcamSnapshot}
+                          className="sub7-btn inline-flex items-center gap-1 px-2 py-1 text-[11px] whitespace-nowrap shrink-0 cursor-pointer"
+                          title="Download webcam image as PNG"
+                        >
+                          <Download className="h-3.5 w-3.5 text-[#38bdf8]" />
+                        </button>
+                      )}
+                    </div>
+
+                    {/* Webcam Video / Snapshot Canvas */}
+                    <div className="sub7-well relative overflow-hidden bg-black">
+                      <canvas
+                        ref={webcamCanvasRef}
+                        width={320}
+                        height={240}
+                        className="w-full max-h-48 object-contain bg-black block"
+                      />
+                      {webcamFrames === 0 && (
+                        <div className="absolute inset-0 flex flex-col items-center justify-center gap-1 text-center p-2">
+                          <Camera className="h-5 w-5 text-zinc-600" />
+                          <span className="font-mono text-[10px] text-zinc-500">
+                            {hostConnected ? 'Click Stream or Snap to capture host webcam' : 'Connect to a host PC'}
+                          </span>
+                        </div>
+                      )}
+                      {webcamState?.streaming && (
+                        <div className="pointer-events-none absolute top-1.5 left-1.5 bg-black/80 border border-rose-500 px-1.5 py-0.5 font-mono text-[10px] text-rose-300">
+                          ● LIVE · {webcamState.deviceName || 'Cam'}
+                        </div>
+                      )}
+                    </div>
+
+                    {webcamState?.error && (
+                      <div className="sub7-well border-amber-400 px-2 py-1 font-mono text-[10px] text-amber-200">
+                        {webcamState.error}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Device Inventory Filters & List */}
+                  <div className="border-t border-[#0284c7]/40 pt-2 space-y-1.5">
+                    <div className="grid grid-cols-4 gap-1">
+                      {([
+                        ['all', `All (${devices.length})`],
+                        ['camera', `Cams (${devices.filter((d) => d.kind === 'camera').length})`],
+                        ['audio', `Audio (${devices.filter((d) => d.kind === 'microphone' || d.kind === 'audio-out').length})`],
+                        ['hardware', 'USB/Disk'],
+                      ] as const).map(([tabId, label]) => (
+                        <button
+                          key={tabId}
+                          type="button"
+                          onClick={() => setDeviceFilter(tabId)}
+                          className={`py-1 font-mono text-[10px] cursor-pointer ${
+                            deviceFilter === tabId ? 'sub7-btn-active font-semibold' : 'sub7-btn'
+                          }`}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+
+                    {!hostConnected ? (
+                      <p className="font-mono text-[11px] text-zinc-400 py-1">
+                        Connect to a host PC to scan cameras, mics, USB, disks, and Bluetooth.
+                      </p>
+                    ) : filteredDevices.length === 0 ? (
+                      <p className="font-mono text-[11px] text-zinc-400 py-1">
+                        {loadingDevices ? 'Scanning OS hardware...' : 'No devices found in this category.'}
+                      </p>
+                    ) : (
+                      <div className="sub7-well max-h-48 overflow-y-auto divide-y divide-[#0284c7]/30 font-mono text-[11px]">
+                        {filteredDevices.map((dev, idx) => (
+                          <div key={`${dev.id}-${idx}`} className="flex items-center justify-between gap-2 px-2 py-1.5 hover:bg-[#06407a]/35">
+                            <div className="flex items-center gap-2 min-w-0 flex-1">
+                              {dev.kind === 'camera' && <Camera className="h-3.5 w-3.5 text-[#38bdf8] shrink-0" />}
+                              {dev.kind === 'microphone' && <Mic className="h-3.5 w-3.5 text-emerald-300 shrink-0" />}
+                              {dev.kind === 'audio-out' && <Speaker className="h-3.5 w-3.5 text-[#9ba3ff] shrink-0" />}
+                              {dev.kind === 'usb' && <Usb className="h-3.5 w-3.5 text-amber-300 shrink-0" />}
+                              {dev.kind === 'disk' && <HardDrive className="h-3.5 w-3.5 text-zinc-300 shrink-0" />}
+                              {dev.kind === 'bluetooth' && <Bluetooth className="h-3.5 w-3.5 text-sky-400 shrink-0" />}
+                              <div className="min-w-0 flex-1">
+                                <div className="truncate text-white">{dev.name}</div>
+                                <div className="truncate text-[10px] text-zinc-400">{dev.detail || dev.id}</div>
+                              </div>
+                            </div>
+                            {dev.kind === 'camera' && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setSelectedCamId(dev.id);
+                                  sendWebcamAction('start', dev.id);
+                                }}
+                                className="sub7-btn px-2 py-0.5 text-[10px] text-[#7dd3fc] shrink-0 cursor-pointer"
+                              >
+                                Stream
+                              </button>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    {devicesPlatform && (
+                      <div className="flex items-center justify-between font-mono text-[10px] text-zinc-400">
+                        <span>{devicesPlatform}</span>
+                        <span>Cameras · Audio · USB · Disks</span>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* 5. Auto Clicker (Time-Controlled) */}
+            <div className="sub7-panel overflow-hidden">
+              <div
+                role="button"
+                tabIndex={0}
+                aria-expanded={openPanels.autoclicker}
+                onClick={() => togglePanel('autoclicker')}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    togglePanel('autoclicker');
+                  }
+                }}
+                className="sub7-titlebar flex items-center justify-between gap-2 px-3 py-2 cursor-pointer select-none"
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <Crosshair className={`h-4 w-4 shrink-0 ${autoClickRunning ? 'text-[#38bdf8] animate-pulse' : 'text-[#7dd3fc]'}`} />
+                  <h2 className="text-sm font-semibold text-white truncate">Auto Clicker</h2>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <span className={`font-mono text-[11px] tabular-nums ${autoClickRunning ? 'text-[#38bdf8] font-semibold' : 'text-[#7dd3fc]'}`}>
+                    {autoClickRunning ? `ON · ${autoClickCount}` : `${autoClickIntervalMs}ms`}
+                  </span>
+                  {openPanels.autoclicker ? <Minus className="h-3.5 w-3.5 text-white" /> : <Plus className="h-3.5 w-3.5 text-white" />}
+                </div>
+              </div>
+
+              {openPanels.autoclicker && (
+                <div className="bg-black p-3 space-y-2.5">
+                  <div className="grid grid-cols-2 gap-2">
+                    <div className="space-y-1">
+                      <label htmlFor="ac-interval" className="block text-[11px] text-zinc-400">
+                        Interval (ms)
+                      </label>
+                      <input
+                        id="ac-interval"
+                        type="number"
+                        min={25}
+                        max={60000}
+                        disabled={autoClickRunning}
+                        value={autoClickIntervalMs}
+                        onChange={(e) => setAutoClickIntervalMs(Math.max(25, Math.min(60000, Number(e.target.value) || 100)))}
+                        className="sub7-well w-full px-2 py-1 font-mono text-xs text-white tabular-nums disabled:opacity-50 focus:border-[#737dff] focus:outline-none"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label htmlFor="ac-duration" className="block text-[11px] text-zinc-400">
+                        Duration (sec, 0=∞)
+                      </label>
+                      <input
+                        id="ac-duration"
+                        type="number"
+                        min={0}
+                        max={86400}
+                        disabled={autoClickRunning}
+                        value={autoClickDurationSec}
+                        onChange={(e) => setAutoClickDurationSec(Math.max(0, Math.min(86400, Number(e.target.value) || 0)))}
+                        className="sub7-well w-full px-2 py-1 font-mono text-xs text-white tabular-nums disabled:opacity-50 focus:border-[#737dff] focus:outline-none"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-4 gap-1">
+                    {[50, 100, 250, 1000].map((ms) => (
+                      <button
+                        key={ms}
+                        type="button"
+                        disabled={autoClickRunning}
+                        onClick={() => setAutoClickIntervalMs(ms)}
+                        className={`py-1 font-mono text-[11px] disabled:opacity-50 cursor-pointer ${
+                          autoClickIntervalMs === ms ? 'sub7-btn-active' : 'sub7-btn'
+                        }`}
+                      >
+                        {ms}ms
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="grid grid-cols-3 gap-1">
+                    {([
+                      ['left', 'Left'],
+                      ['right', 'Right'],
+                      ['double', 'Double'],
+                    ] as const).map(([btnId, label]) => (
+                      <button
+                        key={btnId}
+                        type="button"
+                        disabled={autoClickRunning}
+                        onClick={() => setAutoClickButton(btnId)}
+                        className={`py-1 text-xs disabled:opacity-50 cursor-pointer ${
+                          autoClickButton === btnId ? 'sub7-btn-active font-semibold' : 'sub7-btn'
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setPickTargetMode((v) => !v)}
+                      className={`flex-1 inline-flex items-center justify-center gap-1.5 px-2 py-1.5 text-xs cursor-pointer ${
+                        pickTargetMode ? 'sub7-btn-active font-semibold' : 'sub7-btn'
+                      }`}
+                    >
+                      <Crosshair className="h-3.5 w-3.5" />
+                      <span>
+                        {pickTargetMode
+                          ? 'Click Screen Now...'
+                          : autoClickTarget
+                            ? `Pinned (${Math.round(autoClickTarget.nx * 100)}%, ${Math.round(autoClickTarget.ny * 100)}%)`
+                            : 'Pick Spot on Screen'}
+                      </span>
+                    </button>
+                    {autoClickTarget && (
+                      <button
+                        type="button"
+                        onClick={() => setAutoClickTarget(null)}
+                        className="sub7-btn px-2 py-1.5 font-mono text-[11px] cursor-pointer"
+                        title="Use live cursor position"
+                      >
+                        Cursor
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2 pt-0.5">
+                    <div className="font-mono text-[11px] text-zinc-300 tabular-nums">
+                      Clicks: <span className="text-[#38bdf8] font-semibold">{autoClickCount}</span>
+                      {' · '}
+                      {autoClickRemainingSec !== null ? formatDuration(autoClickRemainingSec) : autoClickDurationSec > 0 ? `${autoClickDurationSec}s` : 'Manual'}
+                    </div>
+                    {autoClickRunning ? (
+                      <button
+                        type="button"
+                        onClick={stopAutoClicker}
+                        className="sub7-btn inline-flex items-center gap-1.5 border-rose-400 px-3 py-1.5 text-xs font-semibold text-rose-300 cursor-pointer"
+                      >
+                        <Square className="h-3 w-3" />
+                        <span>Stop</span>
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={wsState !== 'connected' || !hostConnected}
+                        onClick={startAutoClicker}
+                        className="sub7-btn-active inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold disabled:opacity-40 cursor-pointer"
+                      >
+                        <Play className="h-3 w-3" />
+                        <span>Start</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* 5. Host System Audio (Web Audio API + Audio-Only Build) */}
+            <div className="sub7-panel overflow-hidden">
+              <div
+                role="button"
+                tabIndex={0}
+                aria-expanded={openPanels.audio}
+                onClick={() => togglePanel('audio')}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    togglePanel('audio');
+                  }
+                }}
+                className="sub7-titlebar flex items-center justify-between gap-2 px-3 py-2 cursor-pointer select-none"
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  {audioEnabled ? (
+                    <Volume2 className="h-4 w-4 text-[#7dd3fc] shrink-0" />
+                  ) : (
+                    <VolumeX className="h-4 w-4 text-zinc-200 shrink-0" />
+                  )}
+                  <h2 className="text-sm font-semibold text-white truncate">Host System Audio</h2>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <span
+                    className={`font-mono text-[11px] font-semibold ${
+                      audioEnabled && hostAudioStreaming
+                        ? 'text-[#7dd3fc]'
+                        : audioEnabled
+                          ? 'text-amber-300'
+                          : 'text-zinc-300'
+                    }`}
+                  >
+                    {audioEnabled ? (hostAudioStreaming ? 'PLAYING' : 'LISTENING') : 'MUTED'}
+                  </span>
+                  {openPanels.audio ? <Minus className="h-3.5 w-3.5 text-white" /> : <Plus className="h-3.5 w-3.5 text-white" />}
+                </div>
+              </div>
+
+              {openPanels.audio && (
+                <div className="bg-black p-3 space-y-2.5">
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.currentTarget.blur();
+                        void toggleAudio();
+                      }}
+                      disabled={wsState !== 'connected'}
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40 ${
+                        audioEnabled ? 'sub7-btn-active' : 'sub7-btn'
+                      }`}
+                    >
+                      {audioEnabled ? <Volume2 className="h-3.5 w-3.5" /> : <VolumeX className="h-3.5 w-3.5" />}
+                      <span>{audioEnabled ? 'Audio Stream: ON' : 'Enable Web Audio'}</span>
+                    </button>
+
+                    <div className="flex-1 space-y-1">
+                      <div className="flex justify-between font-mono text-[10px] text-zinc-300">
+                        <span>Gain {audioVolume}%</span>
+                        <span>{audioKbps > 0 ? `${audioKbps} kbps` : audioCapable ? '0x02 PCM' : 'Standby'}</span>
+                      </div>
+                      <input
+                        type="range"
+                        aria-label="Remote audio volume"
+                        min={0}
+                        max={100}
+                        value={audioVolume}
+                        onChange={(e) => setAudioVolume(Number(e.target.value))}
+                        className="w-full h-1.5 accent-[#737dff] cursor-pointer"
+                      />
+                    </div>
+                  </div>
+
+                  {/* Live RMS Meter */}
+                  <div className="space-y-1">
+                    <div className="sub7-well h-2 w-full overflow-hidden">
+                      <div
+                        style={{ width: `${audioEnabled ? audioLevel : 0}%` }}
+                        className="h-full bg-[#38bdf8] transition-all duration-75"
+                      />
+                    </div>
+                    <div className="flex items-center justify-between text-[11px] text-zinc-400">
+                      <span className="truncate font-mono">{audioFormatLabel}</span>
+                      <button
+                        type="button"
+                        onClick={handleDownloadAudioAgent}
+                        className="font-mono text-[#38bdf8] hover:text-[#7dd3fc] underline whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        audio-host.mjs
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* 6. Real-Time Network Latency (Ping) Monitor */}
+            <div className="sub7-panel overflow-hidden">
+              <div
+                role="button"
+                tabIndex={0}
+                aria-expanded={openPanels.ping}
+                onClick={() => togglePanel('ping')}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    togglePanel('ping');
+                  }
+                }}
+                className="sub7-titlebar flex items-center justify-between gap-2 px-3 py-2 cursor-pointer select-none"
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <Activity className={`h-4 w-4 shrink-0 ${latencyStats.tier.textClass}`} />
+                  <h2 className="text-sm font-semibold text-white truncate">Network Latency (Ping)</h2>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <span className={`font-mono text-[11px] font-semibold ${latencyStats.tier.textClass}`}>
+                    {rttMs !== null ? `${rttMs} ms` : latencyStats.tier.label}
+                  </span>
+                  {openPanels.ping && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        e.currentTarget.blur();
+                        sendPing();
+                      }}
+                      disabled={wsState !== 'connected'}
+                      className="sub7-btn px-2 py-0.5 font-mono text-[11px] disabled:opacity-40 cursor-pointer"
+                    >
+                      Ping
+                    </button>
+                  )}
+                  {openPanels.ping ? <Minus className="h-3.5 w-3.5 text-white" /> : <Plus className="h-3.5 w-3.5 text-white" />}
+                </div>
+              </div>
+
+              {openPanels.ping && (
+                <div className="bg-black p-3 space-y-2.5">
+                  <div className="sub7-well p-2 space-y-1">
+                    <div className="flex items-center justify-between font-mono text-[10px] text-zinc-400">
+                      <span>1s probe · {latencyHistory.length}/{MAX_PING_HISTORY} samples</span>
+                      <span>0–{latencyStats.scaleCeiling} ms</span>
+                    </div>
+                    <svg
+                      viewBox="0 0 320 64"
+                      className="h-16 w-full overflow-visible"
+                      role="img"
+                      aria-label="Real-time WebSocket ping latency history"
+                    >
+                      {[50, 120].map((refMs) => {
+                        if (refMs >= latencyStats.scaleCeiling) return null;
+                        const y = 64 - (refMs / latencyStats.scaleCeiling) * 60;
+                        return (
+                          <line
+                            key={refMs}
+                            x1={0}
+                            y1={y}
+                            x2={320}
+                            y2={y}
+                            stroke={refMs === 50 ? 'rgba(56,189,248,0.28)' : 'rgba(245,158,11,0.28)'}
+                            strokeDasharray="3 3"
+                            strokeWidth={1}
                           />
                         );
-                      }
-                      if (sample.rtt === null) {
+                      })}
+
+                      {Array.from({ length: MAX_PING_HISTORY }).map((_, idx) => {
+                        const offset = MAX_PING_HISTORY - latencyHistory.length;
+                        const sample = idx >= offset ? latencyHistory[idx - offset] : null;
+                        const x = idx * 10 + 1;
+                        if (!sample) {
+                          return (
+                            <rect
+                              key={idx}
+                              x={x}
+                              y={60}
+                              width={7}
+                              height={4}
+                              fill="rgba(127,135,148,0.35)"
+                            />
+                          );
+                        }
+                        if (sample.rtt === null) {
+                          return (
+                            <rect
+                              key={sample.id}
+                              x={x}
+                              y={8}
+                              width={7}
+                              height={56}
+                              fill="rgba(244,63,94,0.75)"
+                            />
+                          );
+                        }
+                        const clamped = Math.min(sample.rtt, latencyStats.scaleCeiling);
+                        const barHeight = Math.max(4, (clamped / latencyStats.scaleCeiling) * 60);
+                        const y = 64 - barHeight;
+                        const fill =
+                          sample.rtt <= 45
+                            ? '#10b981'
+                            : sample.rtt <= 95
+                              ? '#38bdf8'
+                              : sample.rtt <= 180
+                                ? '#f59e0b'
+                                : '#ef4444';
                         return (
                           <rect
                             key={sample.id}
                             x={x}
-                            y={8}
+                            y={y}
                             width={7}
-                            height={56}
-                            fill="rgba(244,63,94,0.75)"
-                          />
+                            height={barHeight}
+                            fill={fill}
+                          >
+                            <title>{`${sample.rtt} ms`}</title>
+                          </rect>
                         );
-                      }
-                      const clamped = Math.min(sample.rtt, latencyStats.scaleCeiling);
-                      const barHeight = Math.max(4, (clamped / latencyStats.scaleCeiling) * 60);
-                      const y = 64 - barHeight;
-                      const fill =
-                        sample.rtt <= 45
-                          ? '#10b981'
-                          : sample.rtt <= 95
-                            ? '#38bdf8'
-                            : sample.rtt <= 180
-                              ? '#f59e0b'
-                              : '#ef4444';
-                      return (
-                        <rect
-                          key={sample.id}
-                          x={x}
-                          y={y}
-                          width={7}
-                          height={barHeight}
-                          fill={fill}
-                        >
-                          <title>{`${sample.rtt} ms`}</title>
-                        </rect>
-                      );
-                    })}
-                  </svg>
-                </div>
+                      })}
+                    </svg>
+                  </div>
 
-                <div className="grid grid-cols-4 gap-1.5 font-mono tabular-nums">
-                  <div className="sub7-well px-2 py-1.5">
-                    <div className="text-[10px] text-zinc-400">CURRENT</div>
-                    <div className={`text-xs font-semibold ${latencyStats.tier.textClass}`}>
-                      {rttMs !== null ? `${rttMs} ms` : '—'}
+                  <div className="grid grid-cols-4 gap-1.5 font-mono tabular-nums">
+                    <div className="sub7-well px-2 py-1.5">
+                      <div className="text-[10px] text-zinc-400">CURRENT</div>
+                      <div className={`text-xs font-semibold ${latencyStats.tier.textClass}`}>
+                        {rttMs !== null ? `${rttMs} ms` : '—'}
+                      </div>
+                    </div>
+                    <div className="sub7-well px-2 py-1.5">
+                      <div className="text-[10px] text-zinc-400">AVG</div>
+                      <div className="text-xs font-semibold text-white">
+                        {latencyStats.avg !== null ? `${latencyStats.avg} ms` : '—'}
+                      </div>
+                    </div>
+                    <div className="sub7-well px-2 py-1.5">
+                      <div className="text-[10px] text-zinc-400">JITTER</div>
+                      <div className="text-xs font-semibold text-white">
+                        {latencyStats.jitter !== null ? `${latencyStats.jitter} ms` : '—'}
+                      </div>
+                    </div>
+                    <div className="sub7-well px-2 py-1.5">
+                      <div className="text-[10px] text-zinc-400">MIN / MAX</div>
+                      <div className="text-xs font-semibold text-white">
+                        {latencyStats.min !== null && latencyStats.max !== null
+                          ? `${latencyStats.min}/${latencyStats.max}`
+                          : '—'}
+                      </div>
                     </div>
                   </div>
-                  <div className="sub7-well px-2 py-1.5">
-                    <div className="text-[10px] text-zinc-400">AVG</div>
-                    <div className="text-xs font-semibold text-white">
-                      {latencyStats.avg !== null ? `${latencyStats.avg} ms` : '—'}
-                    </div>
-                  </div>
-                  <div className="sub7-well px-2 py-1.5">
-                    <div className="text-[10px] text-zinc-400">JITTER</div>
-                    <div className="text-xs font-semibold text-white">
-                      {latencyStats.jitter !== null ? `${latencyStats.jitter} ms` : '—'}
-                    </div>
-                  </div>
-                  <div className="sub7-well px-2 py-1.5">
-                    <div className="text-[10px] text-zinc-400">MIN / MAX</div>
-                    <div className="text-xs font-semibold text-white">
-                      {latencyStats.min !== null && latencyStats.max !== null
-                        ? `${latencyStats.min}/${latencyStats.max}`
-                        : '—'}
-                    </div>
-                  </div>
-                </div>
 
-                <div className="flex items-center justify-between gap-2 text-[11px] text-zinc-400">
-                  <span className="truncate">{latencyStats.tier.summary}</span>
-                  <span className="font-mono tabular-nums shrink-0 text-zinc-400">
-                    Loss {latencyStats.lossPct}%
-                  </span>
+                  <div className="flex items-center justify-between gap-2 text-[11px] text-zinc-400">
+                    <span className="truncate">{latencyStats.tier.summary}</span>
+                    <span className="font-mono tabular-nums shrink-0 text-zinc-400">
+                      Loss {latencyStats.lossPct}%
+                    </span>
+                  </div>
                 </div>
-              </div>
+              )}
             </div>
 
-            {/* Host Diagnostics (CPU & Memory — Inactive by Default) */}
-            <div className={`sub7-panel overflow-hidden ${mobileTab === 'net' ? 'block' : 'hidden lg:block'}`}>
-              <div className="sub7-titlebar flex items-center justify-between gap-2 px-3 py-2">
-                <div className="flex items-center gap-2">
-                  <Cpu className={`h-4 w-4 ${diagnosticsEnabled ? 'text-[#7dd3fc]' : 'text-zinc-300'}`} />
-                  <h2 className="text-sm font-semibold text-white">Host Diagnostics</h2>
+            {/* 7. Host Diagnostics (CPU & Memory — Inactive by Default) */}
+            <div className="sub7-panel overflow-hidden">
+              <div
+                role="button"
+                tabIndex={0}
+                aria-expanded={openPanels.diagnostics}
+                onClick={() => togglePanel('diagnostics')}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    togglePanel('diagnostics');
+                  }
+                }}
+                className="sub7-titlebar flex items-center justify-between gap-2 px-3 py-2 cursor-pointer select-none"
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <Cpu className={`h-4 w-4 shrink-0 ${diagnosticsEnabled ? 'text-[#7dd3fc]' : 'text-zinc-300'}`} />
+                  <h2 className="text-sm font-semibold text-white truncate">Host Diagnostics</h2>
                 </div>
-                <div className="flex items-center gap-1.5">
+                <div className="flex items-center gap-1.5 shrink-0">
                   <span
                     className={`font-mono text-[11px] font-semibold ${
                       diagnosticsEnabled && hostConnected ? 'text-[#7dd3fc]' : 'text-zinc-300'
                     }`}
                   >
-                    {diagnosticsEnabled ? (hostConnected ? 'POLL 1.5s' : 'WAIT HOST') : 'OFF'}
+                    {diagnosticsEnabled && hostStats ? `${hostStats.cpuPercent.toFixed(0)}% CPU` : diagnosticsEnabled ? 'POLL' : 'OFF'}
                   </span>
-                  {diagnosticsEnabled && (
+                  {openPanels.diagnostics ? <Minus className="h-3.5 w-3.5 text-white" /> : <Plus className="h-3.5 w-3.5 text-white" />}
+                </div>
+              </div>
+
+              {openPanels.diagnostics && (
+                <div className="bg-black p-3 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-mono text-[11px] text-zinc-400">
+                      {diagnosticsEnabled ? (hostConnected ? 'Polling every 1.5s' : 'Waiting for host') : 'Idle (0 packets)'}
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      {diagnosticsEnabled && (
+                        <button
+                          type="button"
+                          onClick={requestHostStats}
+                          disabled={wsState !== 'connected' || !hostConnected}
+                          className="sub7-btn px-2 py-0.5 font-mono text-[11px] disabled:opacity-40 cursor-pointer"
+                        >
+                          Pull
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setDiagnosticsEnabled((prev) => !prev)}
+                        className={`px-2 py-0.5 font-mono text-[11px] font-semibold cursor-pointer ${
+                          diagnosticsEnabled ? 'sub7-btn-active' : 'sub7-btn'
+                        }`}
+                      >
+                        {diagnosticsEnabled ? 'Disable' : 'Enable'}
+                      </button>
+                    </div>
+                  </div>
+
+                  {!diagnosticsEnabled ? (
+                    <p className="text-[11px] leading-relaxed text-zinc-400">
+                      Zero telemetry packets requested until you click <span className="font-mono text-[#38bdf8]">Enable</span>.
+                    </p>
+                  ) : !hostConnected ? (
+                    <p className="font-mono text-[11px] text-zinc-400 py-1">
+                      Waiting for connected host agent…
+                    </p>
+                  ) : !hostStats ? (
+                    <p className="font-mono text-[11px] text-zinc-300 py-1">
+                      Requesting host CPU &amp; memory telemetry…
+                    </p>
+                  ) : (
+                    <div className="space-y-2.5">
+                      <div className="sub7-well p-2 space-y-1.5">
+                        <div className="flex items-center justify-between font-mono text-[11px] tabular-nums">
+                          <span className="text-zinc-300">CPU ({hostStats.cpuCores} cores)</span>
+                          <span
+                            className={`font-semibold ${
+                              hostStats.cpuPercent >= 85
+                                ? 'text-rose-400'
+                                : hostStats.cpuPercent >= 60
+                                  ? 'text-amber-300'
+                                  : 'text-[#38bdf8]'
+                            }`}
+                          >
+                            {hostStats.cpuPercent.toFixed(1)}% · load {hostStats.loadAvg1m.toFixed(2)}
+                          </span>
+                        </div>
+                        <div className="h-1.5 w-full overflow-hidden border border-[#7f8794]/40 bg-black">
+                          <div
+                            style={{ width: `${Math.min(100, hostStats.cpuPercent)}%` }}
+                            className={`h-full transition-all duration-200 ${
+                              hostStats.cpuPercent >= 85
+                                ? 'bg-rose-500'
+                                : hostStats.cpuPercent >= 60
+                                  ? 'bg-amber-400'
+                                  : 'bg-[#38bdf8]'
+                            }`}
+                          />
+                        </div>
+                        <div className="flex h-7 items-end gap-1 pt-1" aria-label="Host CPU usage history">
+                          {Array.from({ length: 20 }).map((_, idx) => {
+                            const offset = 20 - cpuHistory.length;
+                            const val = idx >= offset ? cpuHistory[idx - offset] : null;
+                            if (val === null) {
+                              return <div key={idx} className="h-1 flex-1 bg-zinc-800" />;
+                            }
+                            const hPct = Math.max(10, Math.min(100, Math.round(val)));
+                            const barColor =
+                              val >= 85 ? 'bg-rose-500' : val >= 60 ? 'bg-amber-400' : 'bg-[#38bdf8]';
+                            return (
+                              <div
+                                key={idx}
+                                title={`${val.toFixed(1)}%`}
+                                style={{ height: `${hPct}%` }}
+                                className={`flex-1 ${barColor}`}
+                              />
+                            );
+                          })}
+                        </div>
+                        <div className="truncate font-mono text-[10px] text-zinc-400">{hostStats.cpuModel}</div>
+                      </div>
+
+                      <div className="sub7-well p-2 space-y-1.5">
+                        <div className="flex items-center justify-between font-mono text-[11px] tabular-nums">
+                          <span className="text-zinc-300">SYSTEM RAM</span>
+                          <span className="font-semibold text-white">
+                            {(hostStats.memUsedMb / 1024).toFixed(1)} / {(hostStats.memTotalMb / 1024).toFixed(1)} GB (
+                            {hostStats.memPercent.toFixed(1)}%)
+                          </span>
+                        </div>
+                        <div className="h-1.5 w-full overflow-hidden border border-[#7f8794]/40 bg-black">
+                          <div
+                            style={{ width: `${Math.min(100, hostStats.memPercent)}%` }}
+                            className={`h-full transition-all duration-200 ${
+                              hostStats.memPercent >= 88
+                                ? 'bg-rose-500'
+                                : hostStats.memPercent >= 70
+                                  ? 'bg-amber-400'
+                                  : 'bg-[#737dff]'
+                            }`}
+                          />
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-3 gap-1.5 font-mono tabular-nums">
+                        <div className="sub7-well px-2 py-1.5">
+                          <div className="text-[10px] text-zinc-400">NODE RSS</div>
+                          <div className="text-xs font-semibold text-white">{hostStats.processRssMb} MB</div>
+                        </div>
+                        <div className="sub7-well px-2 py-1.5">
+                          <div className="text-[10px] text-zinc-400">OS UPTIME</div>
+                          <div className="text-xs font-semibold text-white">
+                            {hostStats.uptimeSec >= 3600
+                              ? `${Math.floor(hostStats.uptimeSec / 3600)}h ${Math.floor((hostStats.uptimeSec % 3600) / 60)}m`
+                              : `${Math.floor(hostStats.uptimeSec / 60)}m ${hostStats.uptimeSec % 60}s`}
+                          </div>
+                        </div>
+                        <div className="sub7-well px-2 py-1.5">
+                          <div className="text-[10px] text-zinc-400">HOST</div>
+                          <div className="truncate text-xs font-semibold text-white" title={hostStats.hostname}>
+                            {hostStats.hostname}
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {/* 8. Active Remote PC Sessions */}
+            <div className="sub7-panel overflow-hidden">
+              <div
+                role="button"
+                tabIndex={0}
+                aria-expanded={openPanels.sessions}
+                onClick={() => togglePanel('sessions')}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    togglePanel('sessions');
+                  }
+                }}
+                className="sub7-titlebar flex items-center justify-between gap-2 px-3 py-2 cursor-pointer select-none"
+              >
+                <h2 className="text-sm font-semibold text-white truncate">Active Remote PC Sessions</h2>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <span className="font-mono text-[11px] text-[#7dd3fc] tabular-nums">
+                    {activeSessions.length} online
+                  </span>
+                  {openPanels.sessions && (
                     <button
                       type="button"
                       onClick={(e) => {
-                        e.currentTarget.blur();
-                        requestHostStats();
+                        e.stopPropagation();
+                        void fetchSessions();
                       }}
-                      disabled={wsState !== 'connected' || !hostConnected}
-                      className="sub7-btn px-1.5 py-0.5 font-mono text-[11px] disabled:opacity-40 cursor-pointer"
+                      className="sub7-btn inline-flex items-center gap-1 px-1.5 py-0.5 text-xs cursor-pointer"
                     >
-                      Pull
+                      <RefreshCw className={`h-3 w-3 ${loadingSessions ? 'animate-spin' : ''}`} />
                     </button>
                   )}
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.currentTarget.blur();
-                      setDiagnosticsEnabled((prev) => !prev);
-                    }}
-                    className={`px-2 py-0.5 font-mono text-[11px] font-semibold cursor-pointer ${
-                      diagnosticsEnabled ? 'sub7-btn-active' : 'sub7-btn'
-                    }`}
-                  >
-                    {diagnosticsEnabled ? 'Disable' : 'Enable'}
-                  </button>
+                  {openPanels.sessions ? <Minus className="h-3.5 w-3.5 text-white" /> : <Plus className="h-3.5 w-3.5 text-white" />}
                 </div>
               </div>
 
-              <div className="bg-black p-3">
-                {!diagnosticsEnabled ? (
-                  <>
-                    <p className="md:hidden text-[11px] text-zinc-400">
-                      Idle — tap <span className="font-mono text-[#38bdf8]">Enable</span> to poll CPU/RAM.
+              {openPanels.sessions && (
+                <div className="bg-black p-3">
+                  {activeSessions.length === 0 ? (
+                    <p className="text-xs leading-relaxed text-zinc-300 py-1">
+                      No Node.js hosts connected on <code className="text-[#38bdf8]">/ws</code> yet.
                     </p>
-                    <p className="hidden md:block text-[11px] leading-relaxed text-zinc-400">
-                      Options inactive by default — zero host telemetry packets are requested until you click{' '}
-                      <span className="font-mono text-[#38bdf8]">Enable</span>.
-                    </p>
-                  </>
-                ) : !hostConnected ? (
-                  <p className="font-mono text-[11px] text-zinc-400 py-1">
-                    Waiting for connected host agent to answer <span className="text-[#38bdf8]">host:stats-request</span>…
-                  </p>
-                ) : !hostStats ? (
-                  <p className="font-mono text-[11px] text-zinc-300 py-1">
-                    Requesting host CPU &amp; memory telemetry…
-                  </p>
-                ) : (
-                  <div className="space-y-2.5">
-                    {/* CPU Meter + 20-sample Sparkline */}
-                    <div className="sub7-well p-2 space-y-1.5">
-                      <div className="flex items-center justify-between font-mono text-[11px] tabular-nums">
-                        <span className="text-zinc-300">CPU ({hostStats.cpuCores} cores)</span>
-                        <span
-                          className={`font-semibold ${
-                            hostStats.cpuPercent >= 85
-                              ? 'text-rose-400'
-                              : hostStats.cpuPercent >= 60
-                                ? 'text-amber-300'
-                                : 'text-[#38bdf8]'
-                          }`}
-                        >
-                          {hostStats.cpuPercent.toFixed(1)}% · load {hostStats.loadAvg1m.toFixed(2)}
-                        </span>
-                      </div>
-                      <div className="h-1.5 w-full overflow-hidden border border-[#7f8794]/40 bg-black">
-                        <div
-                          style={{ width: `${Math.min(100, hostStats.cpuPercent)}%` }}
-                          className={`h-full transition-all duration-200 ${
-                            hostStats.cpuPercent >= 85
-                              ? 'bg-rose-500'
-                              : hostStats.cpuPercent >= 60
-                                ? 'bg-amber-400'
-                                : 'bg-[#38bdf8]'
-                          }`}
-                        />
-                      </div>
-                      <div className="flex h-7 items-end gap-1 pt-1" aria-label="Host CPU usage history">
-                        {Array.from({ length: 20 }).map((_, idx) => {
-                          const offset = 20 - cpuHistory.length;
-                          const val = idx >= offset ? cpuHistory[idx - offset] : null;
-                          if (val === null) {
-                            return <div key={idx} className="h-1 flex-1 bg-zinc-800" />;
-                          }
-                          const hPct = Math.max(10, Math.min(100, Math.round(val)));
-                          const barColor =
-                            val >= 85 ? 'bg-rose-500' : val >= 60 ? 'bg-amber-400' : 'bg-[#38bdf8]';
-                          return (
-                            <div
-                              key={idx}
-                              title={`${val.toFixed(1)}%`}
-                              style={{ height: `${hPct}%` }}
-                              className={`flex-1 ${barColor}`}
-                            />
-                          );
-                        })}
-                      </div>
-                      <div className="truncate font-mono text-[10px] text-zinc-400">{hostStats.cpuModel}</div>
-                    </div>
-
-                    {/* Memory Meter */}
-                    <div className="sub7-well p-2 space-y-1.5">
-                      <div className="flex items-center justify-between font-mono text-[11px] tabular-nums">
-                        <span className="text-zinc-300">SYSTEM RAM</span>
-                        <span className="font-semibold text-white">
-                          {(hostStats.memUsedMb / 1024).toFixed(1)} / {(hostStats.memTotalMb / 1024).toFixed(1)} GB (
-                          {hostStats.memPercent.toFixed(1)}%)
-                        </span>
-                      </div>
-                      <div className="h-1.5 w-full overflow-hidden border border-[#7f8794]/40 bg-black">
-                        <div
-                          style={{ width: `${Math.min(100, hostStats.memPercent)}%` }}
-                          className={`h-full transition-all duration-200 ${
-                            hostStats.memPercent >= 88
-                              ? 'bg-rose-500'
-                              : hostStats.memPercent >= 70
-                                ? 'bg-amber-400'
-                                : 'bg-[#737dff]'
-                          }`}
-                        />
-                      </div>
-                    </div>
-
-                    {/* Node RSS & Uptime Grid */}
-                    <div className="grid grid-cols-3 gap-1.5 font-mono tabular-nums">
-                      <div className="sub7-well px-2 py-1.5">
-                        <div className="text-[10px] text-zinc-400">NODE RSS</div>
-                        <div className="text-xs font-semibold text-white">{hostStats.processRssMb} MB</div>
-                      </div>
-                      <div className="sub7-well px-2 py-1.5">
-                        <div className="text-[10px] text-zinc-400">OS UPTIME</div>
-                        <div className="text-xs font-semibold text-white">
-                          {hostStats.uptimeSec >= 3600
-                            ? `${Math.floor(hostStats.uptimeSec / 3600)}h ${Math.floor((hostStats.uptimeSec % 3600) / 60)}m`
-                            : `${Math.floor(hostStats.uptimeSec / 60)}m ${hostStats.uptimeSec % 60}s`}
-                        </div>
-                      </div>
-                      <div className="sub7-well px-2 py-1.5">
-                        <div className="text-[10px] text-zinc-400">HOST</div>
-                        <div className="truncate text-xs font-semibold text-white" title={hostStats.hostname}>
-                          {hostStats.hostname}
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                )}
-              </div>
-            </div>
-
-            {/* Native Windows API Remote Controls — classic Sub7 "fun manager" cyan wireframe grid */}
-            <div className={`sub7-panel overflow-hidden ${mobileTab === 'winapi' ? 'block' : 'hidden lg:block'}`}>
-              <div className="sub7-titlebar flex items-center justify-between gap-2 px-3 py-2">
-                <h2 className="text-sm font-semibold text-white">Native Windows API Controls</h2>
-                <span className="font-mono text-[11px] text-[#7dd3fc]">koffi DLL FFI</span>
-              </div>
-
-              <div className="bg-black p-3 space-y-2.5">
-                <p className="hidden md:block text-[11px] leading-relaxed text-zinc-300">
-                  Node.js executes Win32 DLL calls directly on the Windows host (<code className="text-[#38bdf8]">winmm.dll</code>,{' '}
-                  <code className="text-[#38bdf8]">user32.dll</code>, <code className="text-[#38bdf8]">kernel32.dll</code>).
-                </p>
-
-                <div className="grid grid-cols-2 gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => sendWinApiCommand('cd:open')}
-                    className="sub7-nav-btn inline-flex min-h-[42px] md:min-h-0 items-center justify-center gap-1.5 px-2 py-1.5 text-xs cursor-pointer"
-                  >
-                    <Disc className="h-3.5 w-3.5" />
-                    <span>Open CD Tray</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => sendWinApiCommand('cd:close')}
-                    className="sub7-nav-btn inline-flex min-h-[42px] md:min-h-0 items-center justify-center gap-1.5 px-2 py-1.5 text-xs cursor-pointer"
-                  >
-                    <Disc className="h-3.5 w-3.5" />
-                    <span>Close CD Tray</span>
-                  </button>
-                </div>
-
-                <div className="grid grid-cols-4 gap-1.5">
-                  {([
-                    ['screen:rotate-0', '0°'],
-                    ['screen:rotate-90', '90°'],
-                    ['screen:rotate-180', '180°'],
-                    ['screen:rotate-270', '270°'],
-                  ] as const).map(([cmd, label]) => (
-                    <button
-                      key={cmd}
-                      type="button"
-                      onClick={() => sendWinApiCommand(cmd)}
-                      className="sub7-nav-btn inline-flex min-h-[42px] md:min-h-0 items-center justify-center gap-1 px-2 py-1.5 font-mono text-xs cursor-pointer"
-                    >
-                      <RotateCw className="h-3 w-3" />
-                      <span>{label}</span>
-                    </button>
-                  ))}
-                </div>
-
-                <div className="grid grid-cols-4 gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => sendWinApiCommand('win:lock')}
-                    className="sub7-nav-btn inline-flex min-h-[42px] md:min-h-0 items-center justify-center gap-1 px-2 py-1.5 text-[11px] cursor-pointer"
-                  >
-                    <Lock className="h-3 w-3" />
-                    <span>Lock</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => sendWinApiCommand('win:monitor-off')}
-                    className="sub7-nav-btn inline-flex min-h-[42px] md:min-h-0 items-center justify-center gap-1 px-2 py-1.5 text-[11px] cursor-pointer"
-                  >
-                    <Power className="h-3 w-3" />
-                    <span>Sleep</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => sendWinApiCommand('win:mute')}
-                    className="sub7-nav-btn inline-flex min-h-[42px] md:min-h-0 items-center justify-center gap-1 px-2 py-1.5 text-[11px] cursor-pointer"
-                  >
-                    <VolumeX className="h-3 w-3" />
-                    <span>Mute</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => sendWinApiCommand('win:beep')}
-                    className="sub7-nav-btn inline-flex min-h-[42px] md:min-h-0 items-center justify-center gap-1 px-2 py-1.5 text-[11px] cursor-pointer"
-                  >
-                    <Bell className="h-3 w-3" />
-                    <span>Beep</span>
-                  </button>
-                </div>
-
-                {winApiFeedback && (
-                  <div
-                    className={`sub7-well px-2.5 py-1.5 font-mono text-[11px] ${
-                      winApiFeedback.ok
-                        ? 'border-[#38bdf8] text-[#7dd3fc]'
-                        : 'border-amber-400 text-amber-200'
-                    }`}
-                  >
-                    {winApiFeedback.text}
-                  </div>
-                )}
-              </div>
-            </div>
-
-            <div className={`sub7-panel overflow-hidden ${mobileTab === 'sessions' ? 'block' : 'hidden lg:block'}`}>
-              <div className="sub7-titlebar flex items-center justify-between px-3 py-2">
-                <h2 className="text-sm font-semibold text-white">Active Remote PC Sessions</h2>
-                <button
-                  type="button"
-                  onClick={() => void fetchSessions()}
-                  className="sub7-btn inline-flex items-center gap-1 px-2 py-0.5 text-xs cursor-pointer"
-                >
-                  <RefreshCw className={`h-3 w-3 ${loadingSessions ? 'animate-spin' : ''}`} />
-                  <span>Refresh</span>
-                </button>
-              </div>
-
-              <div className="bg-black p-3">
-                {activeSessions.length === 0 ? (
-                  <>
-                    <p className="md:hidden text-xs text-zinc-400 py-1">
-                      No hosts online on <code className="text-[#38bdf8]">/ws</code>.
-                    </p>
-                    <p className="hidden md:block text-xs leading-relaxed text-zinc-300 py-1">
-                      No Node.js hosts connected on <code className="text-[#38bdf8]">/ws</code> yet. Download{' '}
-                      <code className="text-[#38bdf8]">agent-nat.mjs</code> and run it on your PC to appear here
-                      automatically.
-                    </p>
-                  </>
-                ) : (
-                  <div className="divide-y divide-[#0284c7]/40">
-                    {activeSessions.map((s) => (
-                      <div key={s.sessionId} className="flex items-center justify-between py-2 gap-2">
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-2">
-                            <span
-                              className={`h-2 w-2 shrink-0 ${
-                                s.hostConnected ? 'bg-emerald-400' : 'bg-amber-400'
-                              }`}
-                            />
-                            <span className="font-mono text-xs font-medium text-white truncate">
-                              {s.sessionId}
-                            </span>
+                  ) : (
+                    <div className="divide-y divide-[#0284c7]/40">
+                      {activeSessions.map((s) => (
+                        <div key={s.sessionId} className="flex items-center justify-between py-2 gap-2">
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2">
+                              <span
+                                className={`h-2 w-2 shrink-0 ${
+                                  s.hostConnected ? 'bg-emerald-400' : 'bg-amber-400'
+                                }`}
+                              />
+                              <span className="font-mono text-xs font-medium text-white truncate">
+                                {s.sessionId}
+                              </span>
+                            </div>
+                            <div className="mt-0.5 text-[11px] text-zinc-400 truncate">
+                              {s.hostLabel}
+                              {s.width > 0 ? ` · ${s.width}×${s.height}` : ''}
+                            </div>
                           </div>
-                          <div className="mt-0.5 text-[11px] text-zinc-400 truncate">
-                            {s.hostLabel}
-                            {s.width > 0 ? ` · ${s.width}×${s.height}` : ''}
-                          </div>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setMode('nat-relay');
+                              setSessionId(s.sessionId);
+                              connectViewer('nat-relay', s.sessionId);
+                            }}
+                            className="sub7-btn px-2.5 py-1 text-xs whitespace-nowrap shrink-0 cursor-pointer"
+                          >
+                            Join
+                          </button>
                         </div>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setMode('nat-relay');
-                            setSessionId(s.sessionId);
-                            connectViewer('nat-relay', s.sessionId);
-                          }}
-                          className="sub7-btn px-2.5 py-1 text-xs whitespace-nowrap shrink-0 cursor-pointer"
-                        >
-                          Join
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           </div>
         )}

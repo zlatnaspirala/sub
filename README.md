@@ -1,6 +1,6 @@
-# sub — Node.js Native Remote Desktop & Signaling Bridge
+# sub v1.0.0 — Magic Remote Controlling of Machine
 
-Full-screen remote desktop and OS mouse/keyboard control built with **Node.js + Client JS**, supporting direct LAN connections, strict-NAT outbound WebSocket bridging, multi-monitor switching, and WebRTC signaling.
+Full-screen remote desktop, hardware commands, system audio, and OS mouse/keyboard control built with **Node.js + Client JS**, supporting direct LAN connections, strict-NAT outbound WebSocket bridging, multi-monitor switching, and WebRTC signaling.
 
 ---
 
@@ -11,6 +11,24 @@ Full-screen remote desktop and OS mouse/keyboard control built with **Node.js + 
   - **Full-screen capture:** `node-screenshots` (prebuilt Rust N-API module wrapping Windows DXGI Desktop Duplication, macOS CoreGraphics/ScreenCaptureKit, and Linux X11/Wayland) or `koffi` calling `gdi32.dll` (`BitBlt` / `GetDIBits`) directly from JS.
   - **OS mouse & keyboard injection:** `koffi` C FFI calling native OS APIs directly (`user32.dll` on Windows, `libX11` + `libXtst` on Linux X11, `CoreGraphics` on macOS).
 - **Client JS Remote Viewer:** Decodes binary WebSocket image packets off the main thread via `createImageBitmap(blob)` + `<canvas>`, supports browser **Fullscreen** (`requestFullscreen()`) and **Standalone New-Tab Client** (`?view=studio&client=1`), and sends normalized `[0..1]` pointer, drag, wheel, and keyboard events back to Node.js.
+
+### Supported Node.js Native Desktop Architectures
+
+| Stack | Screen Capture | Input Injection | Client JS Decoder | External Binaries | LAN Latency | Verdict |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| **Direct Node.js (`node-screenshots + koffi + ws`)** | `node-screenshots` (Rust N-API: DXGI / CoreGraphics / X11) | `koffi` calling `user32.dll` / `libXtst` / `CoreGraphics` | `createImageBitmap()` + `<canvas>` | None (npm N-API/FFI) | 20–45 ms | Direct Node -> Browser |
+| **Direct Node.js (Pure `koffi` Win32 + `sharp`)** | `gdi32.dll BitBlt / GetDIBits` via `koffi` | `user32.dll` `SetCursorPos` / `mouse_event` / `keybd_event` | `createImageBitmap()` + `<canvas>` | None (Windows DLLs) | 25–60 ms | Direct Node -> Browser |
+| **Direct Node.js (`@nut-tree-fork/nut-js + sharp`)** | `nut-js` `screen.grab()` | `nut-js` mouse & keyboard automation | `createImageBitmap()` + `<canvas>` | None (npm packages) | 30–70 ms | Direct Node -> Browser |
+| **Pure Node.js Stdlib (`node:*`)** | Not available (no OS framebuffer API) | Not available (no OS HID API) | `createImageBitmap()` + `<canvas>` | None | N/A | Transport Only |
+| **Node.js WebRTC + Client WebCodecs** | DXGI / PipeWire via `node-datachannel` or `werift` | WebRTC DataChannel -> `koffi` | WebCodecs `VideoDecoder` -> Canvas/WebGL | Optional encoder addon | 12–30 ms | Hybrid / Reference |
+| **Audio-Only (`audio-host.mjs`)** | OS Audio Loopback (WASAPI / `parec` / BlackHole) | None (audio-only) | Web Audio API (`AudioContext`) | `parec` or `ffmpeg` | 25–55 ms | Direct Node -> Browser |
+
+### 4-Stage Native Node.js -> Client JS Pipeline
+
+1. **Screen Grab (`node-screenshots` / `BitBlt`)**: Call `monitor.captureImage()` in Node.js (Rust DXGI/CoreGraphics/X11) or `koffi` `gdi32.dll BitBlt`.
+2. **Frame Encoding (In-Process JPEG / WebP)**: Encode directly in Node.js via `image.toJpeg()` or `sharp(rgba).jpeg()` with a 13-byte binary header (`0x01`) over `ws`.
+3. **Client JS Decode (`createImageBitmap()` + Canvas)**: Remote browser receives binary `ArrayBuffer`, decodes off-thread via `createImageBitmap()`, and draws onto `<canvas>`.
+4. **Mouse, Keyboard & Hardware (`koffi` OS FFI)**: Invoke `koffi.load('user32.dll')` or `libXtst` to run `SetCursorPos`, `mouse_event`, `keybd_event`, plus Win32 machine controls (`winmm.dll`, `user32.dll`, `kernel32.dll`).
 
 ---
 

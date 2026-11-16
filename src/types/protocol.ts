@@ -2,6 +2,7 @@ export const FRAME_PACKET_TYPE = 0x01;
 export const FRAME_HEADER_BYTES = 13;
 export const AUDIO_PACKET_TYPE = 0x02;
 export const AUDIO_HEADER_BYTES = 13;
+export const WEBCAM_PACKET_TYPE = 0x03;
 
 export type PeerRole = 'host' | 'viewer';
 export type HostSourceKind = 'browser-display' | 'nodejs-native' | 'sandbox';
@@ -94,6 +95,29 @@ export type WinApiCommandId =
   | 'win:beep'
   | 'win:mute';
 
+export type PrankActionId =
+  | 'prank:desktop-file'
+  | 'prank:sound'
+  | 'prank:bsod'
+  | 'prank:bsod-close'
+  | 'prank:tts'
+  | 'prank:msgbox'
+  | 'prank:swap-mouse'
+  | 'prank:restore-mouse'
+  | 'prank:open-url';
+
+export type PrankSoundId = 'fanfare' | 'error' | 'siren' | 'modem' | 'trombone';
+
+export interface HostPrankMessage {
+  type: 'host:prank';
+  action: PrankActionId;
+  text?: string;
+  title?: string;
+  soundId?: PrankSoundId;
+  openFile?: boolean;
+  viewerId?: string;
+}
+
 export interface HostCommandMessage {
   type: 'host:command';
   command: WinApiCommandId;
@@ -102,7 +126,7 @@ export interface HostCommandMessage {
 
 export interface HostCommandResultMessage {
   type: 'host:command-result';
-  command: WinApiCommandId;
+  command: WinApiCommandId | PrankActionId;
   ok: boolean;
   detail: string;
 }
@@ -126,6 +150,96 @@ export interface HostStatsMessage {
   platform: string;
   hostname: string;
   ts: number;
+}
+
+export interface RemoteProcessInfo {
+  pid: number;
+  name: string;
+  memMb: number;
+  detail?: string;
+}
+
+export interface HostProcessesRequestMessage {
+  type: 'host:processes-request';
+  viewerId?: string;
+}
+
+export interface HostProcessesMessage {
+  type: 'host:processes';
+  processes: RemoteProcessInfo[];
+  totalCount: number;
+  platform: string;
+  ts: number;
+}
+
+export interface HostProcessKillMessage {
+  type: 'host:process-kill';
+  pid: number;
+  name?: string;
+  viewerId?: string;
+}
+
+export type RemoteDeviceKind = 'camera' | 'microphone' | 'audio-out' | 'usb' | 'disk' | 'bluetooth';
+
+export interface RemoteDeviceInfo {
+  id: string;
+  name: string;
+  kind: RemoteDeviceKind;
+  detail?: string;
+}
+
+export interface HostDevicesRequestMessage {
+  type: 'host:devices-request';
+  viewerId?: string;
+}
+
+export interface HostDevicesMessage {
+  type: 'host:devices';
+  devices: RemoteDeviceInfo[];
+  platform: string;
+  ts: number;
+}
+
+export interface HostWebcamActionMessage {
+  type: 'host:webcam';
+  action: 'snapshot' | 'start' | 'stop';
+  deviceId?: string;
+  fps?: number;
+  viewerId?: string;
+}
+
+export interface HostWebcamStateMessage {
+  type: 'host:webcam-state';
+  streaming: boolean;
+  deviceId?: string;
+  deviceName?: string;
+  error?: string;
+}
+
+export type ScheduledMachineAction =
+  | 'power:shutdown'
+  | 'power:restart'
+  | 'power:sleep'
+  | 'win:lock'
+  | 'win:monitor-off'
+  | 'win:mute'
+  | 'screen:rotate-0'
+  | 'agent:disconnect'
+  | 'power:abort';
+
+export interface HostScheduleMessage {
+  type: 'host:schedule';
+  action: ScheduledMachineAction;
+  delaySec: number;
+  viewerId?: string;
+}
+
+export interface HostScheduleStateMessage {
+  type: 'host:schedule-state';
+  active: boolean;
+  action: ScheduledMachineAction | null;
+  remainingSec: number;
+  detail: string;
 }
 
 export interface ClipboardMessage {
@@ -242,8 +356,18 @@ export type ClientToServerMessage =
   | AudioStateMessage
   | HostCommandMessage
   | HostCommandResultMessage
+  | HostPrankMessage
   | HostStatsRequestMessage
   | HostStatsMessage
+  | HostProcessesRequestMessage
+  | HostProcessesMessage
+  | HostProcessKillMessage
+  | HostDevicesRequestMessage
+  | HostDevicesMessage
+  | HostWebcamActionMessage
+  | HostWebcamStateMessage
+  | HostScheduleMessage
+  | HostScheduleStateMessage
   | ClipboardMessage
   | RtcOfferMessage
   | RtcAnswerMessage
@@ -261,8 +385,18 @@ export type ServerToClientMessage =
   | AudioStateMessage
   | HostCommandMessage
   | HostCommandResultMessage
+  | HostPrankMessage
   | HostStatsRequestMessage
   | HostStatsMessage
+  | HostProcessesRequestMessage
+  | HostProcessesMessage
+  | HostProcessKillMessage
+  | HostDevicesRequestMessage
+  | HostDevicesMessage
+  | HostWebcamActionMessage
+  | HostWebcamStateMessage
+  | HostScheduleMessage
+  | HostScheduleStateMessage
   | ClipboardMessage
   | RtcOfferMessage
   | RtcAnswerMessage
@@ -341,4 +475,15 @@ export function decodeAudioPacket(buffer: ArrayBuffer): DecodedAudioPacket | nul
   const seq = view.getUint32(9, false);
   const payload = new Uint8Array(buffer, AUDIO_HEADER_BYTES);
   return { sampleRate, channels, bitsPerSample, seq, payload };
+}
+
+export function decodeWebcamPacket(buffer: ArrayBuffer): DecodedFramePacket | null {
+  if (buffer.byteLength <= FRAME_HEADER_BYTES) return null;
+  const view = new DataView(buffer);
+  if (view.getUint8(0) !== WEBCAM_PACKET_TYPE) return null;
+  const width = view.getUint32(1, false);
+  const height = view.getUint32(5, false);
+  const seq = view.getUint32(9, false);
+  const payload = new Uint8Array(buffer, FRAME_HEADER_BYTES);
+  return { width, height, seq, payload };
 }

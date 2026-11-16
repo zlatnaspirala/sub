@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Check, Copy, Download, Terminal } from 'lucide-react';
+import { Check, Copy, Download, Server, Terminal } from 'lucide-react';
 import { AGENT_TEMPLATES, type AgentStackId } from '../data/architectures.ts';
 
 interface HostAgentsViewProps {
@@ -272,6 +272,37 @@ export function HostAgentsView({ defaultSessionId }: HostAgentsViewProps) {
                   <li key={note}>{note}</li>
                 ))}
               </ul>
+            </div>
+          </div>
+
+          <div className="sub7-panel overflow-hidden">
+            <div className="sub7-titlebar flex items-center gap-2 px-3 py-2">
+              <Server className="h-4 w-4 text-[#7dd3fc]" />
+              <h2 className="text-sm font-semibold text-white">Strict-NAT Bridge</h2>
+            </div>
+            <div className="bg-black p-3 space-y-2.5">
+              <p className="text-xs leading-relaxed text-zinc-300">
+                When the host PC cannot open inbound firewall ports, run <code className="text-[#38bdf8]">agent-nat.mjs</code>: it captures the physical monitor via{' '}
+                <code className="text-[#38bdf8]">node-screenshots</code>, injects OS input via <code className="text-[#38bdf8]">koffi</code>, and bridges outbound over HTTPS/WSS port 443.
+              </p>
+              <div className="border-t border-[#0284c7]/50 pt-2 space-y-1.5 text-xs text-zinc-400">
+                <div className="flex justify-between gap-2">
+                  <span className="shrink-0">Bridge WS</span>
+                  <span className="font-mono text-[#38bdf8] truncate">{wsUrl.trim() || defaultWsUrl}</span>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <span>Session ID</span>
+                  <span className="font-mono text-white">{sessionId.trim() || 'desk-main'}</span>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <span>Outbound Port</span>
+                  <span className="font-mono text-white">443 (WSS TLS)</span>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <span>Mouse Cadence</span>
+                  <span className="font-mono text-white">60 Hz (16 ms)</span>
+                </div>
+              </div>
             </div>
           </div>
         </div>

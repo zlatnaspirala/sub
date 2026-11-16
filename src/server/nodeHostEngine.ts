@@ -1,6 +1,12 @@
 import zlib from 'node:zlib';
 import type { KeyInputMessage, PointerInputMessage } from '../types/protocol.ts';
-import { AUDIO_HEADER_BYTES, AUDIO_PACKET_TYPE, FRAME_HEADER_BYTES, FRAME_PACKET_TYPE } from '../types/protocol.ts';
+import {
+  AUDIO_HEADER_BYTES,
+  AUDIO_PACKET_TYPE,
+  FRAME_HEADER_BYTES,
+  FRAME_PACKET_TYPE,
+  WEBCAM_PACKET_TYPE,
+} from '../types/protocol.ts';
 
 // Precompute CRC32 table for valid PNG chunks using pure built-in Node.js
 const CRC_TABLE = new Uint32Array(256);
@@ -425,6 +431,60 @@ export class NodeHostEngine {
         this.audioPhase -= 1000 * twoPi;
       }
     }
+    return packet;
+  }
+
+  encodeWebcamPacket(camSeq: number, label = 'LOOPBACK CAM'): Buffer {
+    const camW = 320;
+    const camH = 240;
+    const stride = camW * 4;
+    const raw = Buffer.alloc(camH * (stride + 1));
+    const phase = camSeq * 0.25;
+    for (let y = 0; y < camH; y++) {
+      const rowStart = y * (stride + 1);
+      raw[rowStart] = 0;
+      for (let x = 0; x < camW; x++) {
+        const px = rowStart + 1 + x * 4;
+        const bar = Math.floor((x / camW) * 6);
+        const pulse = Math.round(35 + 25 * Math.sin(phase + y * 0.04));
+        const r = bar === 1 || bar === 3 ? 32 : bar === 2 ? 12 : 8;
+        const g = bar === 0 || bar === 2 || bar === 4 ? 110 + pulse : 50 + pulse;
+        const b = bar >= 3 ? 185 + Math.round(pulse / 2) : 95 + pulse;
+        raw[px] = Math.min(255, r);
+        raw[px + 1] = Math.min(255, g);
+        raw[px + 2] = Math.min(255, b);
+        raw[px + 3] = 255;
+      }
+    }
+    // Draw bright moving scanline & crosshair box
+    const scanY = (camSeq * 9) % (camH - 20) + 10;
+    for (let x = 16; x < camW - 16; x++) {
+      const px = scanY * (stride + 1) + 1 + x * 4;
+      raw[px] = 56;
+      raw[px + 1] = 189;
+      raw[px + 2] = 248;
+      raw[px + 3] = 255;
+    }
+    const ihdrData = Buffer.allocUnsafe(13);
+    ihdrData.writeUInt32BE(camW, 0);
+    ihdrData.writeUInt32BE(camH, 4);
+    ihdrData[8] = 8;
+    ihdrData[9] = 6;
+    ihdrData[10] = 0;
+    ihdrData[11] = 0;
+    ihdrData[12] = 0;
+    const ihdr = makePngChunk('IHDR', ihdrData);
+    const idat = makePngChunk('IDAT', zlib.deflateSync(raw, { level: 1 }));
+    const pngSig = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+    const pngBytes = Buffer.concat([pngSig, ihdr, idat, this.iendChunk]);
+
+    const packet = Buffer.allocUnsafe(FRAME_HEADER_BYTES + pngBytes.byteLength);
+    packet.writeUInt8(WEBCAM_PACKET_TYPE, 0);
+    packet.writeUInt32BE(camW, 1);
+    packet.writeUInt32BE(camH, 5);
+    packet.writeUInt32BE(camSeq >>> 0, 9);
+    pngBytes.copy(packet, FRAME_HEADER_BYTES);
+    void label;
     return packet;
   }
 }

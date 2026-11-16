@@ -138,7 +138,7 @@ export default function App() {
       </header>
 
       <main
-        className={`relative z-10 mx-auto w-full max-w-[1440px] flex-1 px-2.5 py-2.5 sm:px-4 md:py-3 ${
+        className={`relative z-10 mx-auto w-full max-w-[1440px] flex-1 flex flex-col px-2.5 py-2.5 sm:px-4 md:py-3 ${
           !standaloneClient ? 'pb-16 md:pb-3' : ''
         }`}
       >
@@ -194,10 +194,10 @@ export default function App() {
       <footer className="hidden md:block relative z-10 border-t border-[#7f8794] bg-black text-xs text-zinc-200">
         <div className="mx-auto flex max-w-[1440px] flex-col sm:flex-row">
           <div className="border-b sm:border-b-0 sm:border-r border-[#7f8794] px-3 py-1.5 font-mono text-zinc-300 shrink-0">
-            sub — node.js &amp; client js
+            sub v1.0.0 — node.js &amp; client js
           </div>
           <div className="flex-1 px-3 py-1.5 font-mono text-zinc-300">
-            binary websocket frame protocol · express + ws
+            magic remote controlling of machine · binary websocket protocol
           </div>
         </div>
       </footer>

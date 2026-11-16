@@ -578,6 +578,758 @@ function createHostStatsSampler(osMod) {
   };
 }`;
 
+const SHARED_PROCESS_DRIVER = `// --- Admin-Task Process List & Terminate Driver (Windows tasklist/taskkill · Linux/macOS ps/kill) ---
+function createProcessManager(execFileFn, osMod) {
+  function listProcesses(cb) {
+    if (process.platform === 'win32') {
+      execFileFn('tasklist', ['/FO', 'CSV', '/NH'], { timeout: 5000, maxBuffer: 4 * 1024 * 1024 }, (err, stdout) => {
+        if (err || !stdout) {
+          return cb({
+            type: 'host:processes',
+            processes: [{ pid: process.pid, name: 'node.exe', memMb: Math.round(process.memoryUsage().rss / 1048576) }],
+            totalCount: 1,
+            platform: \`\${osMod.platform()} \${osMod.arch()}\`,
+            ts: Date.now(),
+          });
+        }
+        const rows = stdout
+          .split(/\\r?\\n/)
+          .map((l) => l.trim())
+          .filter(Boolean)
+          .map((line) => {
+            const cols = line.replace(/^"|"$/g, '').split('","');
+            if (cols.length < 5) return null;
+            const name = cols[0];
+            const pid = Number(cols[1]);
+            const kb = Number((cols[4] || '').replace(/[^\\d]/g, '')) || 0;
+            if (!pid) return null;
+            return { pid, name, memMb: Math.round((kb / 1024) * 10) / 10 };
+          })
+          .filter(Boolean)
+          .sort((a, b) => b.memMb - a.memMb);
+        cb({
+          type: 'host:processes',
+          processes: rows.slice(0, 150),
+          totalCount: rows.length,
+          platform: \`\${osMod.platform()} \${osMod.arch()}\`,
+          ts: Date.now(),
+        });
+      });
+      return;
+    }
+
+    execFileFn('ps', ['-eo', 'pid=,rss=,comm='], { timeout: 5000, maxBuffer: 4 * 1024 * 1024 }, (err, stdout) => {
+      if (err || !stdout) {
+        return cb({
+          type: 'host:processes',
+          processes: [{ pid: process.pid, name: 'node', memMb: Math.round(process.memoryUsage().rss / 1048576) }],
+          totalCount: 1,
+          platform: \`\${osMod.platform()} \${osMod.arch()}\`,
+          ts: Date.now(),
+        });
+      }
+      const rows = stdout
+        .split(/\\r?\\n/)
+        .map((l) => l.trim())
+        .filter(Boolean)
+        .map((line) => {
+          const m = line.match(/^(\\d+)\\s+(\\d+)\\s+(.+)$/);
+          if (!m) return null;
+          return {
+            pid: Number(m[1]),
+            memMb: Math.round((Number(m[2]) / 1024) * 10) / 10,
+            name: m[3].trim(),
+          };
+        })
+        .filter((r) => r && r.pid > 0)
+        .sort((a, b) => b.memMb - a.memMb);
+      cb({
+        type: 'host:processes',
+        processes: rows.slice(0, 150),
+        totalCount: rows.length,
+        platform: \`\${osMod.platform()} \${osMod.arch()}\`,
+        ts: Date.now(),
+      });
+    });
+  }
+
+  function killProcess(pid, cb) {
+    const cleanPid = Number(pid);
+    if (!Number.isInteger(cleanPid) || cleanPid <= 0 || cleanPid === process.pid) {
+      return cb({ ok: false, detail: \`Refused invalid or host-agent PID \${pid}\` });
+    }
+    if (process.platform === 'win32') {
+      execFileFn('taskkill', ['/PID', String(cleanPid), '/F'], { timeout: 5000 }, (err, _out, stderr) => {
+        if (err) {
+          return cb({ ok: false, detail: (stderr || err.message || 'taskkill failed').trim() });
+        }
+        cb({ ok: true, detail: \`Terminated PID \${cleanPid} (taskkill /F)\` });
+      });
+      return;
+    }
+    try {
+      process.kill(cleanPid, 'SIGKILL');
+      cb({ ok: true, detail: \`Sent SIGKILL to PID \${cleanPid}\` });
+    } catch (err) {
+      cb({ ok: false, detail: err.message });
+    }
+  }
+
+  return { listProcesses, killProcess };
+}`;
+
+const SHARED_SCHEDULE_DRIVER = `// --- Time-Interval Power & Machine Action Scheduler ---
+function createScheduleManager(execFileFn, winApi, onState, onDisconnect) {
+  let actionTimer = null;
+  let tickTimer = null;
+  let currentAction = null;
+  let targetTime = 0;
+
+  function clearTimers() {
+    if (actionTimer) { clearTimeout(actionTimer); actionTimer = null; }
+    if (tickTimer) { clearInterval(tickTimer); tickTimer = null; }
+    currentAction = null;
+    targetTime = 0;
+  }
+
+  function emitState(active, detail) {
+    const remainingSec = active ? Math.max(0, Math.ceil((targetTime - Date.now()) / 1000)) : 0;
+    onState({
+      type: 'host:schedule-state',
+      active,
+      action: active ? currentAction : null,
+      remainingSec,
+      detail,
+    });
+  }
+
+  function executeNow(action) {
+    if (action === 'agent:disconnect') {
+      emitState(false, 'Disconnecting host agent by scheduled timer.');
+      setTimeout(() => { if (onDisconnect) onDisconnect(); else process.exit(0); }, 250);
+      return;
+    }
+    if (winApi && (action === 'win:lock' || action === 'win:monitor-off' || action === 'win:mute' || action === 'screen:rotate-0')) {
+      const res = winApi.run(action);
+      emitState(false, res.detail);
+      return;
+    }
+    if (process.platform === 'win32') {
+      if (action === 'power:shutdown') execFileFn('shutdown', ['/s', '/t', '0']);
+      else if (action === 'power:restart') execFileFn('shutdown', ['/r', '/t', '0']);
+      else if (action === 'power:sleep') execFileFn('rundll32.exe', ['powrprof.dll,SetSuspendState', '0,1,0']);
+      else if (action === 'win:lock') execFileFn('rundll32.exe', ['user32.dll,LockWorkStation']);
+      else {
+        emitState(false, \`Action "\${action}" completed.\`);
+        return;
+      }
+      emitState(false, \`Executed \${action} on Windows host.\`);
+      return;
+    }
+    if (process.platform === 'darwin') {
+      if (action === 'power:shutdown') execFileFn('osascript', ['-e', 'tell app "System Events" to shut down']);
+      else if (action === 'power:restart') execFileFn('osascript', ['-e', 'tell app "System Events" to restart']);
+      else if (action === 'power:sleep') execFileFn('pmset', ['sleepnow']);
+      else if (action === 'win:monitor-off') execFileFn('pmset', ['displaysleepnow']);
+      else if (action === 'win:lock') execFileFn('osascript', ['-e', 'tell application "System Events" to keystroke "q" using {command down, control down}']);
+      emitState(false, \`Executed \${action} on macOS host.\`);
+      return;
+    }
+    // Linux
+    if (action === 'power:shutdown') execFileFn('systemctl', ['poweroff']);
+    else if (action === 'power:restart') execFileFn('systemctl', ['reboot']);
+    else if (action === 'power:sleep') execFileFn('systemctl', ['suspend']);
+    else if (action === 'win:lock') execFileFn('loginctl', ['lock-session']);
+    else if (action === 'win:monitor-off') execFileFn('xset', ['dpms', 'force', 'off']);
+    emitState(false, \`Executed \${action} on Linux host.\`);
+  }
+
+  function schedule(action, delaySec) {
+    if (action === 'power:abort') {
+      clearTimers();
+      if (process.platform === 'win32') {
+        try { execFileFn('shutdown', ['/a']); } catch {}
+      }
+      emitState(false, 'Scheduled timer cancelled.');
+      return;
+    }
+    clearTimers();
+    const cleanDelay = Math.max(0, Math.min(86400, Math.round(Number(delaySec) || 0)));
+    if (cleanDelay === 0) {
+      executeNow(action);
+      return;
+    }
+    currentAction = action;
+    targetTime = Date.now() + cleanDelay * 1000;
+    emitState(true, \`Timer armed: \${action} in \${cleanDelay}s\`);
+    tickTimer = setInterval(() => {
+      emitState(true, \`Timer running: \${currentAction}\`);
+    }, 1000);
+    actionTimer = setTimeout(() => {
+      const target = currentAction;
+      clearTimers();
+      if (target) executeNow(target);
+    }, cleanDelay * 1000);
+  }
+
+  return { schedule, clearTimers };
+}`;
+
+const SHARED_PRANK_DRIVER = `// --- Pranks & Fun OS APIs Driver (Desktop File, PCM WAV Sounds, Fake BSOD, TTS, MsgBox, Mouse Swap, URL) ---
+function createPrankManager({ fs, path, os, execFile, spawn }) {
+  let bsodChild = null;
+
+  function resolveDesktopDir() {
+    const desk = path.join(os.homedir(), 'Desktop');
+    try {
+      if (fs.existsSync(desk) && fs.statSync(desk).isDirectory()) return desk;
+    } catch {}
+    return os.homedir();
+  }
+
+  function buildJokeWav(soundId) {
+    const sampleRate = 22050;
+    const segments =
+      soundId === 'trombone'
+        ? [
+            { f1: 311.13, f2: 311.13, sec: 0.34, wave: 'saw' },
+            { f1: 293.66, f2: 293.66, sec: 0.34, wave: 'saw' },
+            { f1: 277.18, f2: 277.18, sec: 0.34, wave: 'saw' },
+            { f1: 261.63, f2: 235.0, sec: 0.85, wave: 'saw' },
+          ]
+        : soundId === 'siren'
+          ? [
+              { f1: 520, f2: 980, sec: 0.4, wave: 'sq' },
+              { f1: 980, f2: 520, sec: 0.4, wave: 'sq' },
+              { f1: 520, f2: 980, sec: 0.4, wave: 'sq' },
+              { f1: 980, f2: 520, sec: 0.4, wave: 'sq' },
+            ]
+          : soundId === 'error'
+            ? [
+                { f1: 210, f2: 180, sec: 0.14, wave: 'sq' },
+                { f1: 0, f2: 0, sec: 0.06, wave: 'sine' },
+                { f1: 165, f2: 135, sec: 0.36, wave: 'sq' },
+              ]
+            : soundId === 'modem'
+              ? [
+                  { f1: 1200, f2: 2400, sec: 0.12, wave: 'sq' },
+                  { f1: 900, f2: 1850, sec: 0.14, wave: 'saw' },
+                  { f1: 2100, f2: 1300, sec: 0.18, wave: 'sq' },
+                  { f1: 1450, f2: 2600, sec: 0.22, wave: 'saw' },
+                  { f1: 1800, f2: 1100, sec: 0.26, wave: 'sq' },
+                ]
+              : [
+                  { f1: 523.25, f2: 523.25, sec: 0.12, wave: 'sq' },
+                  { f1: 659.25, f2: 659.25, sec: 0.12, wave: 'sq' },
+                  { f1: 783.99, f2: 783.99, sec: 0.12, wave: 'sq' },
+                  { f1: 1046.5, f2: 1046.5, sec: 0.38, wave: 'sq' },
+                ];
+
+    let totalSamples = 0;
+    for (const seg of segments) totalSamples += Math.floor(seg.sec * sampleRate);
+    const dataSize = totalSamples * 2;
+    const buf = Buffer.alloc(44 + dataSize);
+    buf.write('RIFF', 0);
+    buf.writeUInt32LE(36 + dataSize, 4);
+    buf.write('WAVEfmt ', 8);
+    buf.writeUInt32LE(16, 16);
+    buf.writeUInt16LE(1, 20);
+    buf.writeUInt16LE(1, 22);
+    buf.writeUInt32LE(sampleRate, 24);
+    buf.writeUInt32LE(sampleRate * 2, 28);
+    buf.writeUInt16LE(2, 32);
+    buf.writeUInt16LE(16, 34);
+    buf.write('data', 36);
+    buf.writeUInt32LE(dataSize, 40);
+
+    let offset = 44;
+    let phase = 0;
+    for (const seg of segments) {
+      const count = Math.floor(seg.sec * sampleRate);
+      for (let i = 0; i < count; i += 1) {
+        const t = i / Math.max(1, count - 1);
+        const freq = seg.f1 + (seg.f2 - seg.f1) * t;
+        let sample = 0;
+        if (freq > 0) {
+          phase += (2 * Math.PI * freq) / sampleRate;
+          if (seg.wave === 'sq') sample = Math.sin(phase) >= 0 ? 0.35 : -0.35;
+          else if (seg.wave === 'saw') sample = (((phase / (2 * Math.PI)) % 1) * 2 - 1) * 0.35;
+          else sample = Math.sin(phase) * 0.4;
+          const env = i < 200 ? i / 200 : i > count - 400 ? Math.max(0, (count - i) / 400) : 1;
+          sample *= env;
+        }
+        buf.writeInt16LE(Math.max(-32767, Math.min(32767, Math.round(sample * 32767))), offset);
+        offset += 2;
+      }
+    }
+    return buf;
+  }
+
+  function run(msg, cb) {
+    const action = msg.action;
+
+    if (action === 'prank:desktop-file') {
+      try {
+        const deskDir = resolveDesktopDir();
+        const filePath = path.join(deskDir, 'hello.txt');
+        const content =
+          (msg.text || '').trim() ||
+          '>>> SYSTEM NOTICE <<<\\nHello from sub!\\nAll your coffee are belong to us.\\nTime: ' + new Date().toLocaleString();
+        fs.writeFileSync(filePath, content + '\\n', 'utf8');
+        if (msg.openFile) {
+          if (process.platform === 'win32') spawn('notepad.exe', [filePath], { detached: true, stdio: 'ignore' }).unref();
+          else if (process.platform === 'darwin') spawn('open', [filePath], { detached: true, stdio: 'ignore' }).unref();
+          else spawn('xdg-open', [filePath], { detached: true, stdio: 'ignore' }).unref();
+        }
+        return cb({ ok: true, detail: \`Created \${filePath}\${msg.openFile ? ' (opened)' : ''}\` });
+      } catch (err) {
+        return cb({ ok: false, detail: err.message });
+      }
+    }
+
+    if (action === 'prank:sound') {
+      const soundId = msg.soundId || 'fanfare';
+      const wavPath = path.join(os.tmpdir(), \`sub-prank-\${Date.now()}.wav\`);
+      try {
+        fs.writeFileSync(wavPath, buildJokeWav(soundId));
+      } catch (err) {
+        return cb({ ok: false, detail: err.message });
+      }
+      const cleanup = () => { try { fs.unlinkSync(wavPath); } catch {} };
+      if (process.platform === 'win32') {
+        const ps = \`(New-Object Media.SoundPlayer $env:SUB_WAV_PATH).PlaySync()\`;
+        execFile('powershell', ['-NoProfile', '-WindowStyle', 'Hidden', '-Command', ps], {
+          env: { ...process.env, SUB_WAV_PATH: wavPath },
+          timeout: 15000,
+        }, (err) => {
+          cleanup();
+          if (err) return cb({ ok: false, detail: err.message });
+        });
+        return cb({ ok: true, detail: \`Playing "\${soundId}" WAV audio on Windows speakers\` });
+      }
+      if (process.platform === 'darwin') {
+        const child = spawn('afplay', [wavPath], { detached: true, stdio: 'ignore' });
+        child.on('exit', cleanup);
+        child.unref();
+        return cb({ ok: true, detail: \`Playing "\${soundId}" audio via afplay\` });
+      }
+      execFile('paplay', [wavPath], (err) => {
+        if (!err) return cleanup();
+        execFile('aplay', [wavPath], () => cleanup());
+      });
+      return cb({ ok: true, detail: \`Playing "\${soundId}" audio on Linux host\` });
+    }
+
+    if (action === 'prank:bsod') {
+      const stopCode = (msg.text || 'SUB7_PRANK_EXCEPTION').trim().slice(0, 64);
+      if (bsodChild && !bsodChild.killed) {
+        try {
+          if (process.platform === 'win32') execFile('taskkill', ['/PID', String(bsodChild.pid), '/T', '/F']);
+          else bsodChild.kill('SIGKILL');
+        } catch {}
+        bsodChild = null;
+      }
+      if (process.platform === 'win32') {
+        const psScript = [
+          'Add-Type -AssemblyName System.Windows.Forms',
+          'Add-Type -AssemblyName System.Drawing',
+          '\$form = New-Object System.Windows.Forms.Form',
+          '\$form.FormBorderStyle = "None"',
+          '\$form.WindowState = "Maximized"',
+          '\$form.TopMost = \$true',
+          '\$form.BackColor = [System.Drawing.Color]::FromArgb(0, 120, 215)',
+          '\$form.ForeColor = [System.Drawing.Color]::White',
+          '\$form.Cursor = [System.Windows.Forms.Cursors]::WaitCursor',
+          '\$sad = New-Object System.Windows.Forms.Label',
+          '\$sad.Text = ":("',
+          '\$sad.Font = New-Object System.Drawing.Font("Segoe UI Light", 96)',
+          '\$sad.AutoSize = \$true',
+          '\$sad.Location = New-Object System.Drawing.Point(120, 110)',
+          '\$body = New-Object System.Windows.Forms.Label',
+          '\$body.Text = "Your PC ran into a funny problem and needs dramatic applause.\`nWe are just collecting some prank telemetry, and then we wont restart."',
+          '\$body.Font = New-Object System.Drawing.Font("Segoe UI", 22)',
+          '\$body.AutoSize = \$true',
+          '\$body.Location = New-Object System.Drawing.Point(126, 295)',
+          '\$pct = 0',
+          '\$prog = New-Object System.Windows.Forms.Label',
+          '\$prog.Text = "0% complete\`n\`nStop code: " + \$env:SUB_BSOD_CODE + "\`n[Press ESC or Click anywhere to dismiss]"',
+          '\$prog.Font = New-Object System.Drawing.Font("Segoe UI", 16)',
+          '\$prog.AutoSize = \$true',
+          '\$prog.Location = New-Object System.Drawing.Point(126, 415)',
+          '\$timer = New-Object System.Windows.Forms.Timer',
+          '\$timer.Interval = 900',
+          '\$timer.Add_Tick({ \$script:pct = [Math]::Min(100, \$script:pct + 7); \$prog.Text = "\$script:pct% complete\`n\`nStop code: " + \$env:SUB_BSOD_CODE + "\`n[Press ESC or Click anywhere to dismiss]" })',
+          '\$timer.Start()',
+          '\$closeFn = { \$timer.Stop(); \$form.Close() }',
+          '\$form.Add_Click(\$closeFn); \$sad.Add_Click(\$closeFn); \$body.Add_Click(\$closeFn); \$prog.Add_Click(\$closeFn)',
+          '\$form.Add_KeyDown({ param(\$s,\$e) if (\$e.KeyCode -eq "Escape") { \$timer.Stop(); \$form.Close() } })',
+          '\$form.Controls.AddRange(@(\$sad, \$body, \$prog))',
+          '\$form.KeyPreview = \$true',
+          '[System.Windows.Forms.Application]::Run(\$form)',
+        ].join('; ');
+        bsodChild = spawn('powershell', ['-NoProfile', '-STA', '-WindowStyle', 'Hidden', '-Command', psScript], {
+          env: { ...process.env, SUB_BSOD_CODE: stopCode },
+          stdio: 'ignore',
+        });
+        return cb({ ok: true, detail: \`Launched fake BSOD ("\${stopCode}") — ESC/Click or Dismiss to close\` });
+      }
+      const htmlPath = path.join(os.tmpdir(), 'sub-bsod.html');
+      const safeCode = stopCode.replace(/[<>&"]/g, '');
+      const html = \`<!doctype html><html><body onclick="window.close()" onkeydown="if(event.key==='Escape')window.close()" tabindex="0" style="margin:0;background:#0078d7;color:#fff;font-family:Segoe UI,sans-serif;height:100vh;display:flex;align-items:center;padding:10vw;box-sizing:border-box;user-select:none"><div><div style="font-size:110px;line-height:1">:(</div><h1 style="font-weight:300;font-size:28px;max-width:720px">Your PC ran into a funny problem. Press F11 or ESC / Click to close.</h1><p style="font-size:18px;opacity:.9">Stop code: \${safeCode}</p></div></body></html>\`;
+      fs.writeFileSync(htmlPath, html, 'utf8');
+      bsodChild = spawn(process.platform === 'darwin' ? 'open' : 'xdg-open', [htmlPath], { detached: true, stdio: 'ignore' });
+      bsodChild.unref();
+      return cb({ ok: true, detail: \`Opened fake BSOD prank page (\${safeCode})\` });
+    }
+
+    if (action === 'prank:bsod-close') {
+      if (bsodChild && bsodChild.pid) {
+        try {
+          if (process.platform === 'win32') execFile('taskkill', ['/PID', String(bsodChild.pid), '/T', '/F']);
+          else bsodChild.kill('SIGKILL');
+        } catch {}
+        bsodChild = null;
+        return cb({ ok: true, detail: 'Dismissed fake BSOD overlay' });
+      }
+      return cb({ ok: false, detail: 'No active BSOD window tracked' });
+    }
+
+    if (action === 'prank:tts') {
+      const text = (msg.text || 'Sub remote control activated.').trim().slice(0, 300);
+      if (process.platform === 'win32') {
+        spawn('powershell', ['-NoProfile', '-WindowStyle', 'Hidden', '-Command', '(New-Object -ComObject SAPI.SpVoice).Speak($env:SUB_TTS_TEXT)'], {
+          env: { ...process.env, SUB_TTS_TEXT: text },
+          stdio: 'ignore',
+        });
+        return cb({ ok: true, detail: \`Speaking via SAPI.SpVoice: "\${text}"\` });
+      }
+      if (process.platform === 'darwin') {
+        spawn('say', [text], { detached: true, stdio: 'ignore' }).unref();
+        return cb({ ok: true, detail: \`Speaking via macOS say: "\${text}"\` });
+      }
+      execFile('espeak', [text], (err) => {
+        if (err) execFile('spd-say', [text]);
+      });
+      return cb({ ok: true, detail: \`Speaking via Linux TTS: "\${text}"\` });
+    }
+
+    if (action === 'prank:msgbox') {
+      const title = (msg.title || 'System Notice').trim().slice(0, 80);
+      const text = (msg.text || 'Hello from remote host!').trim().slice(0, 300);
+      if (process.platform === 'win32') {
+        spawn('powershell', [
+          '-NoProfile', '-STA', '-WindowStyle', 'Hidden', '-Command',
+          'Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.MessageBox]::Show($env:SUB_MSG_BODY, $env:SUB_MSG_TITLE, "OK", "Warning")',
+        ], { env: { ...process.env, SUB_MSG_BODY: text, SUB_MSG_TITLE: title }, stdio: 'ignore' });
+        return cb({ ok: true, detail: \`Popped native MessageBox: "\${title}"\` });
+      }
+      if (process.platform === 'darwin') {
+        execFile('osascript', ['-e', 'on run argv\\ndisplay dialog (item 1 of argv) with title (item 2 of argv) buttons {"OK"} default button 1\\nend run', text, title]);
+        return cb({ ok: true, detail: \`Popped macOS dialog: "\${title}"\` });
+      }
+      spawn('zenity', ['--warning', '--title', title, '--text', text], { detached: true, stdio: 'ignore' }).unref();
+      return cb({ ok: true, detail: \`Popped Linux dialog: "\${title}"\` });
+    }
+
+    if (action === 'prank:swap-mouse' || action === 'prank:restore-mouse') {
+      const swap = action === 'prank:swap-mouse';
+      if (process.platform === 'win32') {
+        const flag = swap ? '$true' : '$false';
+        const ps = \`Add-Type -MemberDefinition '[DllImport("user32.dll")] public static extern bool SwapMouseButton(bool fSwap);' -Name U32 -Namespace Win32; [Win32.U32]::SwapMouseButton(\${flag})\`;
+        execFile('powershell', ['-NoProfile', '-WindowStyle', 'Hidden', '-Command', ps]);
+        return cb({ ok: true, detail: swap ? 'Swapped Left/Right mouse buttons (SwapMouseButton)' : 'Restored normal mouse buttons' });
+      }
+      if (process.platform === 'linux') {
+        execFile('xmodmap', ['-e', swap ? 'pointer = 3 2 1' : 'pointer = 1 2 3']);
+        return cb({ ok: true, detail: swap ? 'Swapped X11 mouse buttons (3 2 1)' : 'Restored X11 mouse buttons (1 2 3)' });
+      }
+      return cb({ ok: false, detail: \`SwapMouseButton requires Windows or Linux X11\` });
+    }
+
+    if (action === 'prank:open-url') {
+      const url = (msg.text || 'https://example.com').trim();
+      if (!/^https?:\\/\\//i.test(url)) {
+        return cb({ ok: false, detail: 'Only http:// or https:// URLs are allowed' });
+      }
+      if (process.platform === 'win32') {
+        spawn('cmd', ['/c', 'start', '', url], { detached: true, stdio: 'ignore' }).unref();
+      } else if (process.platform === 'darwin') {
+        spawn('open', [url], { detached: true, stdio: 'ignore' }).unref();
+      } else {
+        spawn('xdg-open', [url], { detached: true, stdio: 'ignore' }).unref();
+      }
+      return cb({ ok: true, detail: \`Opened \${url} in host browser\` });
+    }
+
+    return cb({ ok: false, detail: \`Unknown prank action: \${action}\` });
+  }
+
+  return { run };
+}`;
+
+const SHARED_DEVICES_DRIVER = `// --- Remote Devices Discovery & Live Webcam Streamer (Cameras, Audio, USB, Disks, Bluetooth) ---
+function createDevicesManager({ fs, os, execFile, spawn }, onFramePacket, onWebcamState) {
+  let camProc = null;
+  let camSeq = 0;
+  let camDeviceId = '';
+  let camDeviceName = '';
+  let lastCamList = [];
+
+  function stopWebcam(notify = true) {
+    if (camProc) {
+      try { camProc.kill('SIGKILL'); } catch {}
+      camProc = null;
+    }
+    if (notify && onWebcamState) {
+      onWebcamState({ type: 'host:webcam-state', streaming: false, deviceId: camDeviceId, deviceName: camDeviceName });
+    }
+  }
+
+  function encodeWebcamPacket(width, height, seq, jpegBuf) {
+    const header = Buffer.allocUnsafe(13);
+    header.writeUInt8(0x03, 0);
+    header.writeUInt32BE(width >>> 0, 1);
+    header.writeUInt32BE(height >>> 0, 5);
+    header.writeUInt32BE(seq >>> 0, 9);
+    return Buffer.concat([header, jpegBuf]);
+  }
+
+  function resolveFfmpegBin() {
+    if (process.platform !== 'win32') return 'ffmpeg';
+    const candidates = [
+      process.env.LOCALAPPDATA ? process.env.LOCALAPPDATA + '/Microsoft/WinGet/Links/ffmpeg.exe' : '',
+      'C:/ffmpeg/bin/ffmpeg.exe',
+      'C:/Program Files/ffmpeg/bin/ffmpeg.exe',
+    ].filter(Boolean);
+    for (const p of candidates) {
+      try { if (fs.existsSync(p)) return p; } catch {}
+    }
+    return 'ffmpeg';
+  }
+
+  function listDevices(cb) {
+    const devices = [];
+    const finish = () => {
+      lastCamList = devices.filter((d) => d.kind === 'camera');
+      cb({ type: 'host:devices', devices, platform: os.platform() + ' ' + os.arch(), ts: Date.now() });
+    };
+
+    if (process.platform === 'win32') {
+      const ps = [
+        '\$out = @{',
+        'cameras = @(Get-PnpDevice -Class Camera,Image -Status OK -ErrorAction SilentlyContinue | Select-Object FriendlyName, InstanceId);',
+        'audio = @(Get-PnpDevice -Class AudioEndpoint -Status OK -ErrorAction SilentlyContinue | Select-Object FriendlyName, InstanceId);',
+        "usb = @(Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | Where-Object { \$_.InstanceId -like 'USB*' -and \$_.FriendlyName } | Select-Object -First 18 FriendlyName, InstanceId);",
+        'bt = @(Get-PnpDevice -Class Bluetooth -Status OK -ErrorAction SilentlyContinue | Select-Object -First 10 FriendlyName, InstanceId);',
+        'disks = @(Get-PSDrive -PSProvider FileSystem | Select-Object Name, Root, Used, Free)',
+        '}; \$out | ConvertTo-Json -Depth 4 -Compress',
+      ].join(' ');
+      execFile('powershell', ['-NoProfile', '-WindowStyle', 'Hidden', '-Command', ps], { timeout: 6000 }, (_err, stdout) => {
+        try {
+          const parsed = JSON.parse((stdout || '{}').trim() || '{}');
+          const pushArr = (arr, kindResolver, detailFn) => {
+            const list = Array.isArray(arr) ? arr : arr ? [arr] : [];
+            for (const item of list) {
+              if (!item || !item.FriendlyName) continue;
+              const name = String(item.FriendlyName).trim();
+              const id = String(item.InstanceId || name);
+              devices.push({ id, name, kind: kindResolver(name, id), detail: detailFn ? detailFn(item) : id.slice(0, 48) });
+            }
+          };
+          pushArr(parsed.cameras, () => 'camera', () => 'Windows Imaging / Camera');
+          pushArr(parsed.audio, (name, id) => (id.includes('{0.0.1.') || /mic|input|capture|headset/i.test(name) ? 'microphone' : 'audio-out'), () => 'Audio Endpoint');
+          pushArr(parsed.usb, () => 'usb', (it) => String(it.InstanceId || '').slice(0, 42));
+          pushArr(parsed.bt, () => 'bluetooth', () => 'Bluetooth');
+          const disks = Array.isArray(parsed.disks) ? parsed.disks : parsed.disks ? [parsed.disks] : [];
+          for (const d of disks) {
+            if (!d || !d.Name) continue;
+            const freeGb = d.Free ? (Number(d.Free) / 1073741824).toFixed(1) + ' GB free' : 'Mounted';
+            devices.push({ id: String(d.Root || d.Name), name: 'Drive ' + d.Name + ':', kind: 'disk', detail: freeGb });
+          }
+        } catch {}
+        finish();
+      });
+      return;
+    }
+
+    if (process.platform === 'darwin') {
+      execFile('system_profiler', ['SPCameraDataType', 'SPAudioDataType', 'SPUSBDataType', 'SPBluetoothDataType', '-json'], { timeout: 7000, maxBuffer: 4 * 1024 * 1024 }, (_err, stdout) => {
+        try {
+          const parsed = JSON.parse(stdout || '{}');
+          const cams = Array.isArray(parsed.SPCameraDataType) ? parsed.SPCameraDataType : [];
+          cams.forEach((c, idx) => {
+            devices.push({ id: String(idx), name: c._name || ('Camera #' + idx), kind: 'camera', detail: c.spcamera_model_id || 'AVFoundation' });
+          });
+          const audioGroups = Array.isArray(parsed.SPAudioDataType) ? parsed.SPAudioDataType : [];
+          for (const grp of audioGroups) {
+            const items = Array.isArray(grp._items) ? grp._items : [];
+            for (const item of items) {
+              const isMic = Number(item.coreaudio_device_input || 0) > 0;
+              const isOut = Number(item.coreaudio_device_output || 0) > 0;
+              if (isMic) devices.push({ id: 'mic:' + (item._name || ''), name: item._name || 'Input', kind: 'microphone', detail: 'CoreAudio Input' });
+              if (isOut) devices.push({ id: 'out:' + (item._name || ''), name: item._name || 'Output', kind: 'audio-out', detail: 'CoreAudio Output' });
+            }
+          }
+          const walkUsb = (nodes) => {
+            if (!Array.isArray(nodes)) return;
+            for (const n of nodes) {
+              if (n._name && !/Hub|Root/i.test(n._name)) {
+                devices.push({ id: 'usb:' + n._name, name: n._name, kind: 'usb', detail: n.manufacturer || 'USB Device' });
+              }
+              if (n._items) walkUsb(n._items);
+            }
+          };
+          walkUsb(parsed.SPUSBDataType);
+        } catch {}
+        execFile('df', ['-h'], { timeout: 2500 }, (_dfErr, dfOut) => {
+          if (dfOut) {
+            for (const line of dfOut.split(/\\r?\\n/).slice(1).filter(Boolean).slice(0, 6)) {
+              const p = line.trim().split(/\\s+/);
+              if (p.length >= 9) devices.push({ id: p[0], name: p.slice(8).join(' '), kind: 'disk', detail: p[3] + ' free / ' + p[1] });
+            }
+          }
+          finish();
+        });
+      });
+      return;
+    }
+
+    // Linux
+    try {
+      const devs = fs.readdirSync('/dev').filter((n) => /^video\\d+\$/.test(n)).sort();
+      for (const v of devs) {
+        let label = 'V4L2 Camera (' + v + ')';
+        try { label = fs.readFileSync('/sys/class/video4linux/' + v + '/name', 'utf8').trim() || label; } catch {}
+        devices.push({ id: '/dev/' + v, name: label, kind: 'camera', detail: '/dev/' + v });
+      }
+    } catch {}
+    execFile('lsusb', [], { timeout: 2500 }, (_e1, outUsb) => {
+      if (outUsb) {
+        for (const line of outUsb.split(/\\r?\\n/).filter(Boolean).slice(0, 14)) {
+          const m = line.match(/ID\\s+([0-9a-f:]+)\\s+(.+)\$/i);
+          if (m) devices.push({ id: m[1], name: m[2].trim(), kind: 'usb', detail: 'USB ' + m[1] });
+        }
+      }
+      execFile('arecord', ['-l'], { timeout: 2500 }, (_e2, outMic) => {
+        if (outMic) {
+          for (const line of outMic.split(/\\r?\\n/).filter((l) => l.startsWith('card '))) {
+            devices.push({ id: line.slice(0, 24), name: line.trim(), kind: 'microphone', detail: 'ALSA Capture' });
+          }
+        }
+        execFile('df', ['-hP'], { timeout: 2500 }, (_e3, dfOut) => {
+          if (dfOut) {
+            for (const line of dfOut.split(/\\r?\\n/).slice(1).filter(Boolean).slice(0, 6)) {
+              const p = line.trim().split(/\\s+/);
+              if (p.length >= 6) devices.push({ id: p[0], name: p[5] + ' (' + p[0] + ')', kind: 'disk', detail: p[3] + ' free / ' + p[1] });
+            }
+          }
+          finish();
+        });
+      });
+    });
+  }
+
+  function buildFfmpegArgs(targetId, targetName, fpsCam, isSnapshot) {
+    if (process.platform === 'win32') {
+      const dshowName = (!targetId || targetId.includes('\\\\')) ? targetName : targetId;
+      return [
+        '-hide_banner', '-loglevel', 'error', '-f', 'dshow', '-video_size', '640x480',
+        '-i', 'video=' + dshowName,
+        ...(isSnapshot ? ['-frames:v', '1'] : ['-r', String(fpsCam)]),
+        '-f', 'image2pipe', '-vcodec', 'mjpeg', '-q:v', isSnapshot ? '5' : '6', '-',
+      ];
+    }
+    if (process.platform === 'darwin') {
+      const idx = /^\\d+\$/.test(targetId) ? targetId : '0';
+      return [
+        '-hide_banner', '-loglevel', 'error', '-f', 'avfoundation', '-framerate', String(fpsCam), '-video_size', '640x480',
+        '-i', idx,
+        ...(isSnapshot ? ['-frames:v', '1'] : []),
+        '-f', 'image2pipe', '-vcodec', 'mjpeg', '-q:v', isSnapshot ? '5' : '6', '-',
+      ];
+    }
+    return [
+      '-hide_banner', '-loglevel', 'error', '-f', 'v4l2', '-video_size', '640x480',
+      '-i', targetId || '/dev/video0',
+      ...(isSnapshot ? ['-frames:v', '1'] : ['-r', String(fpsCam)]),
+      '-f', 'image2pipe', '-vcodec', 'mjpeg', '-q:v', isSnapshot ? '5' : '6', '-',
+    ];
+  }
+
+  function handleWebcam(msg) {
+    if (msg.action === 'stop') {
+      stopWebcam(true);
+      return;
+    }
+    const targetId = (msg.deviceId || (lastCamList[0] ? lastCamList[0].id : '')).trim();
+    const matched = lastCamList.find((c) => c.id === targetId);
+    const targetName = matched ? matched.name : (targetId || 'Default Camera');
+    camDeviceId = targetId;
+    camDeviceName = targetName;
+    const ffmpegBin = resolveFfmpegBin();
+    const fpsCam = Math.max(2, Math.min(20, Number(msg.fps) || 10));
+
+    if (msg.action === 'snapshot') {
+      const args = buildFfmpegArgs(targetId, targetName, fpsCam, true);
+      const chunks = [];
+      let errBuf = '';
+      const snap = spawn(ffmpegBin, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+      snap.stdout.on('data', (d) => chunks.push(d));
+      snap.stderr.on('data', (d) => { errBuf += d.toString(); });
+      snap.on('error', (err) => {
+        onWebcamState({ type: 'host:webcam-state', streaming: Boolean(camProc), deviceId: targetId, deviceName: targetName, error: err.code === 'ENOENT' ? 'Install ffmpeg on host PC to capture webcam.' : err.message });
+      });
+      snap.on('close', (code) => {
+        const raw = Buffer.concat(chunks);
+        if (raw.length > 100) {
+          onFramePacket(encodeWebcamPacket(640, 480, ++camSeq, raw));
+          onWebcamState({ type: 'host:webcam-state', streaming: Boolean(camProc), deviceId: targetId, deviceName: targetName });
+        } else if (code !== 0) {
+          onWebcamState({ type: 'host:webcam-state', streaming: Boolean(camProc), deviceId: targetId, deviceName: targetName, error: (errBuf || 'Webcam snapshot failed').trim().slice(0, 140) });
+        }
+      });
+      return;
+    }
+
+    stopWebcam(false);
+    const args = buildFfmpegArgs(targetId, targetName, fpsCam, false);
+    const proc = spawn(ffmpegBin, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+    camProc = proc;
+    let buf = Buffer.alloc(0);
+    let errBuf = '';
+
+    proc.stdout.on('data', (chunk) => {
+      buf = Buffer.concat([buf, chunk]);
+      while (buf.length > 4) {
+        const soi = buf.indexOf(Buffer.from([0xff, 0xd8]));
+        if (soi < 0) { buf = Buffer.alloc(0); break; }
+        if (soi > 0) buf = buf.subarray(soi);
+        const eoi = buf.indexOf(Buffer.from([0xff, 0xd9]), 2);
+        if (eoi < 0) break;
+        const jpg = buf.subarray(0, eoi + 2);
+        buf = buf.subarray(eoi + 2);
+        onFramePacket(encodeWebcamPacket(640, 480, ++camSeq, jpg));
+      }
+      if (buf.length > 4 * 1024 * 1024) buf = Buffer.alloc(0);
+    });
+    proc.stderr.on('data', (d) => { errBuf += d.toString(); });
+    proc.on('error', (err) => {
+      if (camProc === proc) camProc = null;
+      onWebcamState({ type: 'host:webcam-state', streaming: false, deviceId: targetId, deviceName: targetName, error: err.code === 'ENOENT' ? 'Install ffmpeg on host PC (winget install Gyan.FFmpeg / brew install ffmpeg) to stream webcam.' : err.message });
+    });
+    proc.on('close', () => {
+      const wasActive = camProc === proc;
+      if (wasActive) {
+        camProc = null;
+        onWebcamState({ type: 'host:webcam-state', streaming: false, deviceId: targetId, deviceName: targetName, ...(errBuf.trim() ? { error: errBuf.trim().slice(0, 140) } : {}) });
+      }
+    });
+    onWebcamState({ type: 'host:webcam-state', streaming: true, deviceId: targetId, deviceName: targetName });
+  }
+
+  return { listDevices, handleWebcam, stopWebcam };
+}`;
+
 const EMBEDDED_CLIENT_HTML = `<!doctype html>
 <html>
 <head>
@@ -779,8 +1531,10 @@ export const AGENT_TEMPLATES: AgentStackTemplate[] = [
 // 2. node desktop-host.mjs
 // 3. Open http://<HOST_IP>:${port} in any Remote Browser (or connect from sub Live Studio)
 import http from 'node:http';
+import fs from 'node:fs';
 import os from 'node:os';
-import { spawn as spawnCaptureProcess } from 'node:child_process';
+import path from 'node:path';
+import { execFile, spawn as spawnCaptureProcess } from 'node:child_process';
 import { WebSocketServer, WebSocket } from 'ws';
 import { Monitor } from 'node-screenshots';
 import koffi from 'koffi';
@@ -796,7 +1550,13 @@ ${SHARED_KOFFI_INPUT_DRIVER}
 ${SHARED_AUDIO_CAPTURE_DRIVER}
 
 ${SHARED_HOST_STATS_DRIVER}
+${SHARED_PROCESS_DRIVER}
+${SHARED_SCHEDULE_DRIVER}
+${SHARED_PRANK_DRIVER}
+${SHARED_DEVICES_DRIVER}
 const collectHostStats = createHostStatsSampler(os);
+const procMgr = createProcessManager(execFile, os);
+const prankMgr = createPrankManager({ fs, path, os, execFile, spawn: spawnCaptureProcess });
 
 function encodeFramePacket(width, height, seq, jpegBuffer) {
   const header = Buffer.allocUnsafe(13);
@@ -823,6 +1583,17 @@ const monitorMeta = monitors.map((m, index) => ({
 const activeMonitor = () => monitors[activeIdx] ?? monitors[0];
 const input = createInputDriver(activeMonitor().width(), activeMonitor().height(), activeMonitor().x(), activeMonitor().y());
 const winApi = createWinApiDriver();
+const scheduleMgr = createScheduleManager(
+  execFile,
+  winApi,
+  (state) => {
+    const payload = JSON.stringify(state);
+    for (const c of wss.clients) {
+      if (c.readyState === WebSocket.OPEN) c.send(payload);
+    }
+  },
+  () => process.exit(0),
+);
 
 const server = http.createServer((req, res) => {
   res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
@@ -831,6 +1602,23 @@ const server = http.createServer((req, res) => {
 
 const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 16 * 1024 * 1024 });
 let seq = 0;
+
+const devicesMgr = createDevicesManager(
+  { fs, os, execFile, spawn: spawnCaptureProcess },
+  (packet) => {
+    for (const client of wss.clients) {
+      if (client.readyState === WebSocket.OPEN && client.bufferedAmount < 1_000_000) {
+        client.send(packet, { binary: true });
+      }
+    }
+  },
+  (state) => {
+    const payload = JSON.stringify(state);
+    for (const c of wss.clients) {
+      if (c.readyState === WebSocket.OPEN) c.send(payload);
+    }
+  },
+);
 
 const audioStreamer = createSystemAudioStreamer(
   (packet) => {
@@ -912,8 +1700,47 @@ wss.on('connection', (ws) => {
       ws.send(JSON.stringify({ type: 'host:command-result', command: msg.command, ...result }));
       return;
     }
+    if (msg.type === 'host:prank') {
+      prankMgr.run(msg, (result) => {
+        if (ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ type: 'host:command-result', command: msg.action, ...result }));
+        }
+      });
+      return;
+    }
     if (msg.type === 'host:stats-request') {
       ws.send(JSON.stringify(collectHostStats()));
+      return;
+    }
+    if (msg.type === 'host:processes-request') {
+      procMgr.listProcesses((payload) => {
+        if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(payload));
+      });
+      return;
+    }
+    if (msg.type === 'host:process-kill') {
+      procMgr.killProcess(msg.pid, (result) => {
+        if (ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ type: 'host:command-result', command: 'win:lock', ...result }));
+        }
+        procMgr.listProcesses((payload) => {
+          if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(payload));
+        });
+      });
+      return;
+    }
+    if (msg.type === 'host:devices-request') {
+      devicesMgr.listDevices((payload) => {
+        if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(payload));
+      });
+      return;
+    }
+    if (msg.type === 'host:webcam') {
+      devicesMgr.handleWebcam(msg);
+      return;
+    }
+    if (msg.type === 'host:schedule') {
+      scheduleMgr.schedule(msg.action, msg.delaySec);
       return;
     }
     if (msg.type === 'input:pointer') input.pointer(msg);
@@ -921,7 +1748,10 @@ wss.on('connection', (ws) => {
   });
 
   ws.on('close', () => {
-    if (wss.clients.size === 0 && audioStreamer.isRunning()) audioStreamer.stop();
+    if (wss.clients.size === 0) {
+      if (audioStreamer.isRunning()) audioStreamer.stop();
+      devicesMgr.stopWebcam(false);
+    }
   });
 });
 
@@ -966,7 +1796,10 @@ server.listen(PORT, '0.0.0.0', () => {
     generateCode: ({ port, fps }) => `// Direct Node.js -> Remote Browser (Pure koffi Win32 GDI + User32)
 // Run on Windows: npm install ws koffi sharp && node desktop-host-win32.mjs
 import http from 'node:http';
+import fs from 'node:fs';
 import os from 'node:os';
+import path from 'node:path';
+import { execFile, spawn } from 'node:child_process';
 import { WebSocketServer, WebSocket } from 'ws';
 import koffi from 'koffi';
 import sharp from 'sharp';
@@ -1000,7 +1833,13 @@ const screenH = GetSystemMetrics(1);
 
 ${SHARED_KOFFI_INPUT_DRIVER}
 ${SHARED_HOST_STATS_DRIVER}
+${SHARED_PROCESS_DRIVER}
+${SHARED_SCHEDULE_DRIVER}
+${SHARED_PRANK_DRIVER}
+${SHARED_DEVICES_DRIVER}
 const collectHostStats = createHostStatsSampler(os);
+const procMgr = createProcessManager(execFile, os);
+const prankMgr = createPrankManager({ fs, path, os, execFile, spawn });
 const input = createInputDriver(screenW, screenH);
 const winApi = createWinApiDriver();
 
@@ -1025,6 +1864,31 @@ const server = http.createServer((_req, res) => {
   res.end(VIEWER_HTML);
 });
 const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 16 * 1024 * 1024 });
+const devicesMgr = createDevicesManager(
+  { fs, os, execFile, spawn },
+  (packet) => {
+    for (const c of wss.clients) {
+      if (c.readyState === WebSocket.OPEN && c.bufferedAmount < 1_000_000) c.send(packet, { binary: true });
+    }
+  },
+  (state) => {
+    const payload = JSON.stringify(state);
+    for (const c of wss.clients) {
+      if (c.readyState === WebSocket.OPEN) c.send(payload);
+    }
+  },
+);
+const scheduleMgr = createScheduleManager(
+  execFile,
+  winApi,
+  (state) => {
+    const payload = JSON.stringify(state);
+    for (const c of wss.clients) {
+      if (c.readyState === WebSocket.OPEN) c.send(payload);
+    }
+  },
+  () => process.exit(0),
+);
 let seq = 0;
 
 wss.on('connection', (ws) => {
@@ -1042,12 +1906,54 @@ wss.on('connection', (ws) => {
       ws.send(JSON.stringify({ type: 'host:command-result', command: msg.command, ...result }));
       return;
     }
+    if (msg.type === 'host:prank') {
+      prankMgr.run(msg, (result) => {
+        if (ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ type: 'host:command-result', command: msg.action, ...result }));
+        }
+      });
+      return;
+    }
     if (msg.type === 'host:stats-request') {
       ws.send(JSON.stringify(collectHostStats()));
       return;
     }
+    if (msg.type === 'host:processes-request') {
+      procMgr.listProcesses((payload) => {
+        if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(payload));
+      });
+      return;
+    }
+    if (msg.type === 'host:process-kill') {
+      procMgr.killProcess(msg.pid, (result) => {
+        if (ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ type: 'host:command-result', command: 'win:lock', ...result }));
+        }
+        procMgr.listProcesses((payload) => {
+          if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(payload));
+        });
+      });
+      return;
+    }
+    if (msg.type === 'host:devices-request') {
+      devicesMgr.listDevices((payload) => {
+        if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(payload));
+      });
+      return;
+    }
+    if (msg.type === 'host:webcam') {
+      devicesMgr.handleWebcam(msg);
+      return;
+    }
+    if (msg.type === 'host:schedule') {
+      scheduleMgr.schedule(msg.action, msg.delaySec);
+      return;
+    }
     if (msg.type === 'input:pointer') input.pointer(msg);
     if (msg.type === 'input:key') input.key(msg);
+  });
+  ws.on('close', () => {
+    if (wss.clients.size === 0) devicesMgr.stopWebcam(false);
   });
 });
 
@@ -1089,7 +1995,10 @@ server.listen(PORT, '0.0.0.0', () => console.log(\`Win32 Node.js Host listening 
     generateCode: ({ port, fps }) => `// Direct Node.js -> Remote Browser Server (@nut-tree-fork/nut-js + sharp)
 // Run: npm install ws @nut-tree-fork/nut-js sharp && node desktop-host-nut.mjs
 import http from 'node:http';
+import fs from 'node:fs';
 import os from 'node:os';
+import path from 'node:path';
+import { execFile, spawn } from 'node:child_process';
 import { WebSocketServer, WebSocket } from 'ws';
 import { screen, mouse, keyboard, Button, Key, Point } from '@nut-tree-fork/nut-js';
 import sharp from 'sharp';
@@ -1099,7 +2008,13 @@ const TARGET_FPS = ${fps};
 const VIEWER_HTML = ${JSON.stringify(EMBEDDED_CLIENT_HTML)};
 
 ${SHARED_HOST_STATS_DRIVER}
+${SHARED_PROCESS_DRIVER}
+${SHARED_SCHEDULE_DRIVER}
+${SHARED_PRANK_DRIVER}
+${SHARED_DEVICES_DRIVER}
 const collectHostStats = createHostStatsSampler(os);
+const procMgr = createProcessManager(execFile, os);
+const prankMgr = createPrankManager({ fs, path, os, execFile, spawn });
 
 keyboard.config.autoDelayMs = 0;
 mouse.config.autoDelayMs = 0;
@@ -1117,6 +2032,31 @@ const server = http.createServer((_req, res) => {
   res.end(VIEWER_HTML);
 });
 const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 16 * 1024 * 1024 });
+const devicesMgr = createDevicesManager(
+  { fs, os, execFile, spawn },
+  (packet) => {
+    for (const c of wss.clients) {
+      if (c.readyState === WebSocket.OPEN && c.bufferedAmount < 1_000_000) c.send(packet, { binary: true });
+    }
+  },
+  (state) => {
+    const payload = JSON.stringify(state);
+    for (const c of wss.clients) {
+      if (c.readyState === WebSocket.OPEN) c.send(payload);
+    }
+  },
+);
+const scheduleMgr = createScheduleManager(
+  execFile,
+  null,
+  (state) => {
+    const payload = JSON.stringify(state);
+    for (const c of wss.clients) {
+      if (c.readyState === WebSocket.OPEN) c.send(payload);
+    }
+  },
+  () => process.exit(0),
+);
 let seq = 0;
 let busy = false;
 
@@ -1131,6 +2071,37 @@ wss.on('connection', (ws) => {
     const msg = JSON.parse(raw.toString('utf8'));
     if (msg.type === 'ping') return ws.send(JSON.stringify({ type: 'pong', ts: msg.ts, serverTs: Date.now() }));
     if (msg.type === 'host:stats-request') return ws.send(JSON.stringify(collectHostStats()));
+    if (msg.type === 'host:processes-request') {
+      return procMgr.listProcesses((payload) => {
+        if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(payload));
+      });
+    }
+    if (msg.type === 'host:process-kill') {
+      return procMgr.killProcess(msg.pid, (result) => {
+        if (ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ type: 'host:command-result', command: 'win:lock', ...result }));
+        }
+        procMgr.listProcesses((payload) => {
+          if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(payload));
+        });
+      });
+    }
+    if (msg.type === 'host:devices-request') {
+      return devicesMgr.listDevices((payload) => {
+        if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(payload));
+      });
+    }
+    if (msg.type === 'host:webcam') {
+      return devicesMgr.handleWebcam(msg);
+    }
+    if (msg.type === 'host:schedule') return scheduleMgr.schedule(msg.action, msg.delaySec);
+    if (msg.type === 'host:prank') {
+      return prankMgr.run(msg, (result) => {
+        if (ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ type: 'host:command-result', command: msg.action, ...result }));
+        }
+      });
+    }
     if (msg.type === 'input:pointer') {
       await mouse.setPosition(new Point(Math.round(msg.x * width), Math.round(msg.y * height)));
       const btn = msg.button === 2 ? Button.RIGHT : msg.button === 1 ? Button.MIDDLE : Button.LEFT;
@@ -1149,6 +2120,9 @@ wss.on('connection', (ws) => {
         await keyboard.type(msg.key);
       }
     }
+  });
+  ws.on('close', () => {
+    if (wss.clients.size === 0) devicesMgr.stopWebcam(false);
   });
 });
 
@@ -1193,8 +2167,10 @@ server.listen(PORT, '0.0.0.0', () => console.log(\`Direct nut-js Host listening 
     generateCode: ({ wsUrl, sessionId, pin, fps }) => `// Strict-NAT Outbound Node.js Host Agent (Node -> Outbound WSS Bridge -> Remote Browser)
 // Zero open inbound ports required on the Host PC!
 // Run: npm install ws node-screenshots koffi && node agent-nat.mjs
+import fs from 'node:fs';
 import os from 'node:os';
-import { spawn as spawnCaptureProcess } from 'node:child_process';
+import path from 'node:path';
+import { execFile, spawn as spawnCaptureProcess } from 'node:child_process';
 import WebSocket from 'ws';
 import { Monitor } from 'node-screenshots';
 import koffi from 'koffi';
@@ -1209,7 +2185,13 @@ ${SHARED_KOFFI_INPUT_DRIVER}
 ${SHARED_AUDIO_CAPTURE_DRIVER}
 
 ${SHARED_HOST_STATS_DRIVER}
+${SHARED_PROCESS_DRIVER}
+${SHARED_SCHEDULE_DRIVER}
+${SHARED_PRANK_DRIVER}
+${SHARED_DEVICES_DRIVER}
 const collectHostStats = createHostStatsSampler(os);
+const procMgr = createProcessManager(execFile, os);
+const prankMgr = createPrankManager({ fs, path, os, execFile, spawn: spawnCaptureProcess });
 
 function encodeFramePacket(width, height, seq, jpegBuffer) {
   const header = Buffer.allocUnsafe(13);
@@ -1242,6 +2224,36 @@ function connectToBridge() {
   let seq = 0;
   let timer = null;
   let capturing = false;
+  let manualDisconnect = false;
+
+  const devicesMgr = createDevicesManager(
+    { fs, os, execFile, spawn: spawnCaptureProcess },
+    (packet) => {
+      if (ws.readyState === WebSocket.OPEN && ws.bufferedAmount < 1_000_000) {
+        ws.send(packet, { binary: true });
+      }
+    },
+    (state) => {
+      if (ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify(state));
+      }
+    },
+  );
+
+  const scheduleMgr = createScheduleManager(
+    execFile,
+    winApi,
+    (state) => {
+      if (ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify(state));
+      }
+    },
+    () => {
+      manualDisconnect = true;
+      ws.close();
+      setTimeout(() => process.exit(0), 250);
+    },
+  );
 
   const audioStreamer = createSystemAudioStreamer(
     (packet) => {
@@ -1306,8 +2318,47 @@ function connectToBridge() {
       ws.send(JSON.stringify({ type: 'host:command-result', command: msg.command, ...result }));
       return;
     }
+    if (msg.type === 'host:prank') {
+      prankMgr.run(msg, (result) => {
+        if (ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ type: 'host:command-result', command: msg.action, ...result }));
+        }
+      });
+      return;
+    }
     if (msg.type === 'host:stats-request') {
       ws.send(JSON.stringify(collectHostStats()));
+      return;
+    }
+    if (msg.type === 'host:processes-request') {
+      procMgr.listProcesses((payload) => {
+        if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(payload));
+      });
+      return;
+    }
+    if (msg.type === 'host:process-kill') {
+      procMgr.killProcess(msg.pid, (result) => {
+        if (ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ type: 'host:command-result', command: 'win:lock', ...result }));
+        }
+        procMgr.listProcesses((payload) => {
+          if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(payload));
+        });
+      });
+      return;
+    }
+    if (msg.type === 'host:devices-request') {
+      devicesMgr.listDevices((payload) => {
+        if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(payload));
+      });
+      return;
+    }
+    if (msg.type === 'host:webcam') {
+      devicesMgr.handleWebcam(msg);
+      return;
+    }
+    if (msg.type === 'host:schedule') {
+      scheduleMgr.schedule(msg.action, msg.delaySec);
       return;
     }
     if (msg.type === 'input:pointer') input.pointer(msg);
@@ -1316,7 +2367,10 @@ function connectToBridge() {
 
   ws.on('close', () => {
     if (timer) clearInterval(timer);
+    scheduleMgr.clearTimers();
+    devicesMgr.stopWebcam(false);
     audioStreamer.stop();
+    if (manualDisconnect) return;
     console.log('Bridge disconnected — reconnecting in 3s...');
     setTimeout(connectToBridge, 3000);
   });
@@ -1563,19 +2617,34 @@ wss.on('connection', (ws) => {
 
     if (!currentRoom) return;
 
-    // Route remote mouse/keyboard/monitor/audio/Win32/telemetry command events from Viewer -> Host
+    // Route remote mouse/keyboard/monitor/audio/Win32/prank/telemetry/admin-task/schedule events from Viewer -> Host
     if (
       (msg.type === 'input:pointer' ||
         msg.type === 'input:key' ||
         msg.type === 'monitor:select' ||
         msg.type === 'audio:toggle' ||
         msg.type === 'host:command' ||
-        msg.type === 'host:stats-request') &&
+        msg.type === 'host:prank' ||
+        msg.type === 'host:stats-request' ||
+        msg.type === 'host:processes-request' ||
+        msg.type === 'host:process-kill' ||
+        msg.type === 'host:devices-request' ||
+        msg.type === 'host:webcam' ||
+        msg.type === 'host:schedule') &&
       role === 'viewer'
     ) {
       return sendJson(currentRoom.host, { ...msg, viewerId: peerId });
     }
-    if ((msg.type === 'host:command-result' || msg.type === 'audio:state' || msg.type === 'host:stats') && role === 'host') {
+    if (
+      (msg.type === 'host:command-result' ||
+        msg.type === 'audio:state' ||
+        msg.type === 'host:stats' ||
+        msg.type === 'host:processes' ||
+        msg.type === 'host:devices' ||
+        msg.type === 'host:webcam-state' ||
+        msg.type === 'host:schedule-state') &&
+      role === 'host'
+    ) {
       for (const viewer of currentRoom.viewers.values()) sendJson(viewer, msg);
       return;
     }

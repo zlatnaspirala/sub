@@ -1,10 +1,35 @@
 {
-  "name": "remote-control",
+  "name": "sub-client",
   "version": "1.0.0",
-  "description": "test",
-  "main": "index.js",
+  "description": "Outbound WebSocket remote desktop, system audio, webcam/devices, and OS control host client for sub",
+  "type": "module",
+  "main": "./index.js",
+  "types": "./index.d.ts",
+  "exports": {
+    ".": {
+      "import": "./index.js",
+      "types": "./index.d.ts"
+    }
+  },
+  "files": [
+    "index.js",
+    "index.d.ts",
+    "README.md"
+  ],
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "test": "node --check index.js"
+  },
+  "keywords": [
+    "sub",
+    "sub-client",
+    "remote-desktop",
+    "screen-share",
+    "websocket",
+    "webcam",
+    "koffi"
+  ],
+  "engines": {
+    "node": ">=18.0.0"
   },
   "author": "Nikola Lukic",
   "license": "MIT",

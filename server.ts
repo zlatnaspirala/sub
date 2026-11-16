@@ -1,8 +1,10 @@
 import express from 'express';
 import http from 'node:http';
+import fs from 'node:fs';
 import os from 'node:os';
 import crypto from 'node:crypto';
 import path from 'node:path';
+import { execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer, WebSocket } from 'ws';
 import type { RawData } from 'ws';
@@ -11,6 +13,9 @@ import type {
   HostSourceKind,
   MonitorInfo,
   PeerRole,
+  RemoteDeviceInfo,
+  RemoteProcessInfo,
+  ScheduledMachineAction,
   ServerToClientMessage,
   SessionSummary,
 } from './src/types/protocol.ts';
@@ -275,6 +280,44 @@ async function startServer(): Promise<void> {
     // Push immediate initial frame
     ws.send(nodeEngine.encodeNextPacket(), { binary: true });
 
+    let directScheduleTimer: NodeJS.Timeout | null = null;
+    let directScheduleTick: NodeJS.Timeout | null = null;
+    let directScheduleAction: ScheduledMachineAction | null = null;
+    let directScheduleEndAt = 0;
+    let directWebcamTimer: NodeJS.Timeout | null = null;
+    let directWebcamSeq = 0;
+
+    const clearDirectWebcam = () => {
+      if (directWebcamTimer) {
+        clearInterval(directWebcamTimer);
+        directWebcamTimer = null;
+      }
+    };
+
+    const clearDirectSchedule = () => {
+      if (directScheduleTimer) {
+        clearTimeout(directScheduleTimer);
+        directScheduleTimer = null;
+      }
+      if (directScheduleTick) {
+        clearInterval(directScheduleTick);
+        directScheduleTick = null;
+      }
+      directScheduleAction = null;
+      directScheduleEndAt = 0;
+    };
+
+    const emitDirectScheduleState = (active: boolean, detail: string) => {
+      const remainingSec = active ? Math.max(0, Math.ceil((directScheduleEndAt - Date.now()) / 1000)) : 0;
+      sendJson(ws, {
+        type: 'host:schedule-state',
+        active,
+        action: active ? directScheduleAction : null,
+        remainingSec,
+        detail,
+      });
+    };
+
     ws.on('message', (raw: RawData, isBinary: boolean) => {
       if (isBinary) return;
       let msg: ClientToServerMessage;
@@ -299,6 +342,170 @@ async function startServer(): Promise<void> {
         }
       } else if (msg.type === 'host:stats-request') {
         sendJson(ws, sampleHostStats());
+      } else if (msg.type === 'host:processes-request') {
+        execFile('ps', ['-eo', 'pid=,rss=,comm='], { timeout: 3000 }, (err, stdout) => {
+          if (err || !stdout) {
+            sendJson(ws, {
+              type: 'host:processes',
+              processes: [
+                { pid: process.pid, name: 'node (relay)', memMb: Math.round(process.memoryUsage().rss / 1048576) },
+              ],
+              totalCount: 1,
+              platform: `${os.platform()} ${os.arch()}`,
+              ts: Date.now(),
+            });
+            return;
+          }
+          const processes: RemoteProcessInfo[] = stdout
+            .split(/\r?\n/)
+            .map((line) => line.trim())
+            .filter(Boolean)
+            .map((line) => {
+              const match = line.match(/^(\d+)\s+(\d+)\s+(.+)$/);
+              if (!match) return null;
+              return {
+                pid: Number(match[1]),
+                memMb: Math.round((Number(match[2]) / 1024) * 10) / 10,
+                name: match[3].trim(),
+              };
+            })
+            .filter((item): item is RemoteProcessInfo => item !== null && item.pid > 0)
+            .sort((a, b) => b.memMb - a.memMb);
+          sendJson(ws, {
+            type: 'host:processes',
+            processes: processes.slice(0, 120),
+            totalCount: processes.length,
+            platform: `${os.platform()} ${os.arch()}`,
+            ts: Date.now(),
+          });
+        });
+      } else if (msg.type === 'host:process-kill') {
+        sendJson(ws, {
+          type: 'host:command-result',
+          command: 'win:lock',
+          ok: false,
+          detail: `Loopback sandbox: terminating PID ${msg.pid} is restricted to real Node.js host agents.`,
+        });
+      } else if (msg.type === 'host:schedule') {
+        if (msg.action === 'power:abort') {
+          clearDirectSchedule();
+          emitDirectScheduleState(false, 'Loopback timer cancelled.');
+          return;
+        }
+        clearDirectSchedule();
+        const delaySec = Math.max(0, Math.min(86400, Math.round(msg.delaySec || 0)));
+        if (delaySec === 0) {
+          emitDirectScheduleState(
+            false,
+            `Loopback sandbox simulated "${msg.action}" immediately (real OS execution runs on host PC agents).`,
+          );
+          return;
+        }
+        directScheduleAction = msg.action;
+        directScheduleEndAt = Date.now() + delaySec * 1000;
+        emitDirectScheduleState(true, `Scheduled ${msg.action} in ${delaySec}s (loopback preview)`);
+        directScheduleTick = setInterval(() => {
+          emitDirectScheduleState(true, `Scheduled ${msg.action} countdown active (loopback preview)`);
+        }, 1000);
+        directScheduleTimer = setTimeout(() => {
+          const ran = directScheduleAction;
+          clearDirectSchedule();
+          emitDirectScheduleState(
+            false,
+            `Loopback timer elapsed for "${ran}". Real OS execution occurs on agent-nat.mjs / desktop-host.mjs.`,
+          );
+        }, delaySec * 1000);
+      } else if (msg.type === 'host:prank') {
+        sendJson(ws, {
+          type: 'host:command-result',
+          command: msg.action,
+          ok: true,
+          detail: `Loopback sandbox received "${msg.action}"${msg.soundId ? ` (${msg.soundId})` : ''}. Full OS execution runs on desktop-host / agent-nat.`,
+        });
+      } else if (msg.type === 'host:devices-request') {
+        const devices: RemoteDeviceInfo[] = [];
+        try {
+          const v4l = fs.readdirSync('/dev').filter((n) => /^video\d+$/.test(n));
+          for (const v of v4l) {
+            let label = `Video Capture (${v})`;
+            try {
+              label = fs.readFileSync(`/sys/class/video4linux/${v}/name`, 'utf8').trim() || label;
+            } catch {
+              // ignore
+            }
+            devices.push({ id: `/dev/${v}`, name: label, kind: 'camera', detail: `/dev/${v}` });
+          }
+        } catch {
+          // ignore
+        }
+        devices.push({
+          id: 'loopback-cam',
+          name: 'Loopback Sandbox Virtual Camera (320×240)',
+          kind: 'camera',
+          detail: 'Simulated test stream (real webcam runs on host PC agents)',
+        });
+        devices.push({
+          id: 'loopback-audio',
+          name: 'Node.js Loopback Audio Synth',
+          kind: 'audio-out',
+          detail: '48 kHz Stereo PCM',
+        });
+        execFile('df', ['-hP'], { timeout: 2500 }, (dfErr, dfOut) => {
+          if (!dfErr && dfOut) {
+            const lines = dfOut.split(/\r?\n/).slice(1).filter(Boolean);
+            for (const line of lines.slice(0, 6)) {
+              const parts = line.trim().split(/\s+/);
+              if (parts.length >= 6) {
+                devices.push({
+                  id: parts[0],
+                  name: `${parts[5]} (${parts[0]})`,
+                  kind: 'disk',
+                  detail: `${parts[3]} free / ${parts[1]} (${parts[4]} used)`,
+                });
+              }
+            }
+          }
+          sendJson(ws, {
+            type: 'host:devices',
+            devices,
+            platform: `${os.platform()} ${os.arch()} (loopback)`,
+            ts: Date.now(),
+          });
+        });
+      } else if (msg.type === 'host:webcam') {
+        if (msg.action === 'stop') {
+          clearDirectWebcam();
+          sendJson(ws, { type: 'host:webcam-state', streaming: false });
+          return;
+        }
+        if (msg.action === 'snapshot') {
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(nodeEngine.encodeWebcamPacket(++directWebcamSeq), { binary: true });
+          }
+          sendJson(ws, {
+            type: 'host:webcam-state',
+            streaming: Boolean(directWebcamTimer),
+            deviceId: msg.deviceId || 'loopback-cam',
+            deviceName: 'Loopback Sandbox Camera (Snapshot)',
+          });
+          return;
+        }
+        clearDirectWebcam();
+        const fpsCam = Math.max(2, Math.min(15, Number(msg.fps) || 10));
+        directWebcamTimer = setInterval(() => {
+          if (ws.readyState === WebSocket.OPEN && ws.bufferedAmount < 1024 * 1024) {
+            ws.send(nodeEngine.encodeWebcamPacket(++directWebcamSeq), { binary: true });
+          }
+        }, Math.round(1000 / fpsCam));
+        if (ws.readyState === WebSocket.OPEN) {
+          ws.send(nodeEngine.encodeWebcamPacket(++directWebcamSeq), { binary: true });
+        }
+        sendJson(ws, {
+          type: 'host:webcam-state',
+          streaming: true,
+          deviceId: msg.deviceId || 'loopback-cam',
+          deviceName: 'Loopback Sandbox Virtual Camera',
+        });
       } else if (msg.type === 'input:pointer') {
         nodeEngine.handlePointer(msg);
       } else if (msg.type === 'input:key') {
@@ -307,9 +514,13 @@ async function startServer(): Promise<void> {
     });
 
     ws.on('close', () => {
+      clearDirectSchedule();
+      clearDirectWebcam();
       directClients.delete(ws);
     });
     ws.on('error', () => {
+      clearDirectSchedule();
+      clearDirectWebcam();
       directClients.delete(ws);
     });
   });
@@ -514,7 +725,13 @@ async function startServer(): Promise<void> {
         msg.type === 'monitor:select' ||
         msg.type === 'audio:toggle' ||
         msg.type === 'host:command' ||
-        msg.type === 'host:stats-request'
+        msg.type === 'host:prank' ||
+        msg.type === 'host:stats-request' ||
+        msg.type === 'host:processes-request' ||
+        msg.type === 'host:process-kill' ||
+        msg.type === 'host:devices-request' ||
+        msg.type === 'host:webcam' ||
+        msg.type === 'host:schedule'
       ) {
         if (meta.role !== 'viewer' || !room.host) return;
         if (msg.type === 'input:pointer' || msg.type === 'input:key') {
@@ -528,7 +745,13 @@ async function startServer(): Promise<void> {
       }
 
       if (
-        (msg.type === 'host:command-result' || msg.type === 'audio:state' || msg.type === 'host:stats') &&
+        (msg.type === 'host:command-result' ||
+          msg.type === 'audio:state' ||
+          msg.type === 'host:stats' ||
+          msg.type === 'host:processes' ||
+          msg.type === 'host:devices' ||
+          msg.type === 'host:webcam-state' ||
+          msg.type === 'host:schedule-state') &&
         meta.role === 'host'
       ) {
         if (msg.type === 'audio:state') {
