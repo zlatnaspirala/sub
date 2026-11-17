@@ -2,6 +2,9 @@
 
 Full-screen remote desktop, hardware commands, system audio, and OS mouse/keyboard control built with **Node.js + Client JS**, supporting direct LAN connections, strict-NAT outbound WebSocket bridging, multi-monitor switching, and WebRTC signaling.
 
+If you use default input parameters you can take remote control on your machine from 
+https://sub-co54.onrender.com .
+
 ---
 
 ## Architecture Overview: Native Node.js + Client JS
