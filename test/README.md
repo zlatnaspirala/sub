@@ -2,6 +2,10 @@
 
 Outbound WebSocket remote desktop, system audio, hardware/webcam access, process monitor, scheduler, and OS control host client for **sub**.
 
+If you use default input parameters you can take remote control on your machine from 
+https://sub-co54.onrender.com .
+
+
 ## Install
 
 ```bash
