@@ -70,7 +70,7 @@ if (!self.define) {
 define(['./workbox-f6f5a919'], (function (workbox) { 'use strict';
 
   workbox.setCacheNameDetails({
-    prefix: "sub-v1.0.0-s29931849"
+    prefix: "sub-v1.0.0-s29933112"
   });
   self.skipWaiting();
   workbox.clientsClaim();
@@ -81,7 +81,7 @@ define(['./workbox-f6f5a919'], (function (workbox) { 'use strict';
    */
   workbox.precacheAndRoute([{
     "url": "/index.html",
-    "revision": "0.sgkq8j0pf4"
+    "revision": "0.e9s93oj6hj8"
   }], {});
   workbox.cleanupOutdatedCaches();
   workbox.registerRoute(new workbox.NavigationRoute(workbox.createHandlerBoundToURL("/index.html"), {

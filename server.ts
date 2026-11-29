@@ -784,6 +784,7 @@ async function startServer(): Promise<void> {
   }
 
   const app = express();
+  app.set('trust proxy', 1);
   const loopDelayMonitor = monitorEventLoopDelay({ resolution: 20 });
   loopDelayMonitor.enable();
 
@@ -898,6 +899,12 @@ async function startServer(): Promise<void> {
     next();
   };
 
+  const stripeMode: 'live' | 'test' | null = stripeSecret
+    ? stripeSecret.startsWith('sk_live_') || stripeSecret.startsWith('rk_live_')
+      ? 'live'
+      : 'test'
+    : null;
+
   app.get('/api/health', (_req, res) => {
     const mailtrap = getMailtrapConfig();
     res.json({
@@ -906,6 +913,7 @@ async function startServer(): Promise<void> {
       activeSessions: rooms.size,
       ...accountStore.getStorageInfo(),
       stripeConfigured: Boolean(stripe),
+      stripeMode,
       mailtrapConfigured: mailtrap.configured,
       mailtrapMode: mailtrap.mode,
       mailtrapInboxStatus: mailtrap.inboxStatus,
@@ -928,6 +936,7 @@ async function startServer(): Promise<void> {
       },
       catalog,
       stripeConfigured: Boolean(stripe),
+      stripeMode,
       devSandboxAllowed,
       mailtrapConfigured: mailtrap.configured,
       mailtrapMode: mailtrap.mode,

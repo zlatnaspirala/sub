@@ -124,18 +124,6 @@ export const BILLING_CATALOG: Record<BillingItemId, BillingCatalogEntry> = {
     addBytes: 20 * 1024 * 1024 * 1024,
     stripePriceEnvKey: 'STRIPE_PRICE_PACK_10H',
   },
-  pack_40h: {
-    id: 'pack_40h',
-    name: 'Power Top-Up Pack',
-    kind: 'pack',
-    priceUsd: 15,
-    amountCents: 1500,
-    intervalLabel: 'one-time',
-    summary: '+40 Cloud Relay Hours & +80 GB Bandwidth credits · unlocks all Pro features while active',
-    addSeconds: 40 * 3600,
-    addBytes: 80 * 1024 * 1024 * 1024,
-    stripePriceEnvKey: 'STRIPE_PRICE_PACK_40H',
-  },
 };
 
 function readPositiveIntEnv(name: string, fallback: number): number {

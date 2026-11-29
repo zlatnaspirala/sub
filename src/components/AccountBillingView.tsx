@@ -631,7 +631,7 @@ export function AccountBillingView({
 
           <div className="bg-black p-3.5 grid gap-3 sm:grid-cols-2 flex-1">
             {/* Free Card */}
-            <div className="sub7-panel p-3.5 flex flex-col justify-between space-y-3">
+            <div className="sub7-panel sm:col-span-2 p-3.5 flex flex-col justify-between space-y-3">
               <div className="space-y-1.5">
                 <div className="flex items-baseline justify-between gap-2">
                   <h3 className="text-sm font-semibold text-white">Free &amp; Direct LAN</h3>

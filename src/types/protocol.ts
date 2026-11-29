@@ -7,7 +7,7 @@ export const WEBCAM_PACKET_TYPE = 0x03;
 export type PeerRole = 'host' | 'viewer';
 export type HostSourceKind = 'browser-display' | 'nodejs-native' | 'sandbox';
 export type PlanTier = 'free' | 'pack' | 'pro';
-export type BillingItemId = 'pro_monthly' | 'pack_10h' | 'pack_40h';
+export type BillingItemId = 'pro_monthly' | 'pack_10h';
 
 export interface SessionQuotaInfo {
   planTier: PlanTier;
