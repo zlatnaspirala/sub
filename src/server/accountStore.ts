@@ -897,6 +897,8 @@ export class StandaloneAccountStore {
     userId: string;
     itemId: BillingItemId;
     provider: 'stripe' | 'sandbox';
+    amountCents?: number | null;
+    currency?: string | null;
     stripeCustomerId?: string | null;
     stripeSubscriptionId?: string | null;
     proPeriodEndMs?: number | null;
@@ -905,12 +907,21 @@ export class StandaloneAccountStore {
     if (!entry) return { applied: false, user: null };
 
     const now = Date.now();
+    const resolvedAmountCents =
+      typeof params.amountCents === 'number' && Number.isFinite(params.amountCents) && params.amountCents >= 0
+        ? Math.round(params.amountCents)
+        : entry.amountCents;
+    const resolvedCurrency =
+      typeof params.currency === 'string' && params.currency.trim()
+        ? params.currency.trim().toLowerCase()
+        : 'usd';
+
     const orderDoc: BillingOrderDoc = {
       orderId: params.orderId,
       userId: params.userId,
       itemId: params.itemId,
-      amountCents: entry.amountCents,
-      currency: 'usd',
+      amountCents: resolvedAmountCents,
+      currency: resolvedCurrency,
       provider: params.provider,
       status: 'paid',
       createdAt: now,
@@ -1445,5 +1456,30 @@ export class StandaloneAccountStore {
     const updated = await this.findById(userId);
     if (!updated) return { ok: false, error: 'User not found after update.' };
     return { ok: true, user: updated, detail };
+  }
+
+  async deleteUserById(
+    userId: string,
+  ): Promise<{ ok: true; email: string } | { ok: false; error: string }> {
+    const existing = await this.findById(userId);
+    if (!existing) {
+      return { ok: false, error: 'User account not found.' };
+    }
+    if (this.usersCol && this.ordersCol) {
+      await this.usersCol.deleteOne({ id: userId });
+      await this.ordersCol.deleteMany({ userId });
+    } else {
+      this.localCache.users = this.localCache.users.filter((u) => u.id !== userId);
+      this.localCache.orders = this.localCache.orders.filter((o) => o.userId !== userId);
+      this.persistLocalSnapshot();
+    }
+    return { ok: true, email: existing.email };
+  }
+
+  async deleteUserByEmail(email: string): Promise<{ deleted: boolean; userId: string | null }> {
+    const existing = await this.findByEmail(email);
+    if (!existing) return { deleted: false, userId: null };
+    const res = await this.deleteUserById(existing.id);
+    return { deleted: res.ok, userId: existing.id };
   }
 }

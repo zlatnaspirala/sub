@@ -35,6 +35,21 @@ function formatGb(bytes: number): string {
   return (Math.max(0, bytes) / (1024 * 1024 * 1024)).toFixed(2);
 }
 
+function formatCurrencyCents(amountCents: number, currency = 'usd'): string {
+  const upper = (currency || 'usd').toUpperCase();
+  const whole = amountCents % 100 === 0;
+  try {
+    return new Intl.NumberFormat('en-US', {
+      style: 'currency',
+      currency: upper,
+      minimumFractionDigits: whole ? 0 : 2,
+      maximumFractionDigits: 2,
+    }).format(amountCents / 100);
+  } catch {
+    return `${upper} ${(amountCents / 100).toFixed(whole ? 0 : 2)}`;
+  }
+}
+
 function isSafeHttpsUrl(url: string): boolean {
   try {
     const parsed = new URL(url);
@@ -57,6 +72,7 @@ export function AccountBillingView({
     stripeConfigured,
     devSandboxAllowed,
     mailtrapConfigured,
+    mailtrapMode,
     loadingPlans,
     authBusy,
     login,
@@ -79,6 +95,11 @@ export function AccountBillingView({
   const [sessionDraft, setSessionDraft] = useState(user?.defaultSessionId ?? '');
   const [savingSession, setSavingSession] = useState(false);
   const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+  const [emailDeliveryInfo, setEmailDeliveryInfo] = useState<{
+    mode: 'live' | 'sandbox' | 'disabled';
+    fromEmail?: string | null;
+    messageIds?: string[];
+  } | null>(null);
   const [checkoutUrl, setCheckoutUrl] = useState<string | null>(null);
   const [busyItem, setBusyItem] = useState<BillingItemId | null>(null);
   const [copiedTarget, setCopiedTarget] = useState<'key' | 'session' | null>(null);
@@ -110,16 +131,27 @@ export function AccountBillingView({
     }
     setPassword('');
     if (res.verificationError) {
+      setEmailDeliveryInfo(null);
       setFeedback({
         ok: false,
         text: `Account created, but we could not send the confirmation email: ${res.verificationError}`,
       });
     } else if (res.verificationSent) {
+      const activeMode = res.mailtrapMode ?? mailtrapMode;
+      setEmailDeliveryInfo({
+        mode: activeMode,
+        fromEmail: res.verificationFromEmail,
+        messageIds: res.verificationMessageIds,
+      });
       setFeedback({
         ok: true,
-        text: `Account created. Enter the 6-digit confirmation code sent to ${email.trim()}.`,
+        text:
+          activeMode === 'sandbox'
+            ? `Account created. 6-digit confirmation email sent via Mailtrap Sandbox for ${email.trim()} — check your Mailtrap Testing Inbox.`
+            : `Account created. Enter the 6-digit confirmation code sent to ${email.trim()}.`,
       });
     } else {
+      setEmailDeliveryInfo(null);
       setFeedback({ ok: true, text: 'Account created and signed in.' });
     }
   }
@@ -133,17 +165,32 @@ export function AccountBillingView({
       return;
     }
     setVerificationCode('');
+    setEmailDeliveryInfo(null);
     setFeedback({ ok: true, text: 'Email verified. Host Relay Key and Cloud Relay plans are now active.' });
   }
 
   async function handleResendCode() {
     setFeedback(null);
     const res = await resendVerificationCode();
+    if (res.ok) {
+      const activeMode = res.mode ?? mailtrapMode;
+      setEmailDeliveryInfo({
+        mode: activeMode,
+        fromEmail: res.fromEmail,
+        messageIds: res.messageIds,
+      });
+      setFeedback({
+        ok: true,
+        text:
+          activeMode === 'sandbox'
+            ? `Sent fresh 6-digit confirmation email via Mailtrap Sandbox for ${user?.email ?? 'your email'} — check your Mailtrap Testing Inbox.`
+            : `Sent a fresh 6-digit confirmation code to ${user?.email ?? 'your email'}.`,
+      });
+      return;
+    }
     setFeedback({
-      ok: res.ok,
-      text: res.ok
-        ? `Sent a fresh 6-digit confirmation code to ${user?.email ?? 'your email'}.`
-        : res.error || 'Failed to resend confirmation code.',
+      ok: false,
+      text: res.error || 'Failed to resend confirmation code.',
     });
   }
 
@@ -347,7 +394,9 @@ export function AccountBillingView({
                     </button>
                   </div>
                   <div className="flex items-center justify-between gap-2 text-[11px] font-mono">
-                    <span className="text-zinc-400">Expires in 15 min</span>
+                    <span className="text-zinc-400">
+                      {mailtrapMode === 'sandbox' ? 'Mailtrap Sandbox Inbox · 15m TTL' : 'Expires in 15 min'}
+                    </span>
                     <button
                       type="button"
                       disabled={authBusy}
@@ -357,6 +406,19 @@ export function AccountBillingView({
                       Resend Code
                     </button>
                   </div>
+                  {emailDeliveryInfo && (
+                    <div className="border-t border-[#0284c7]/40 pt-2 font-mono text-[10px] text-zinc-300 space-y-0.5">
+                      <div>
+                        Service: Mailtrap ({emailDeliveryInfo.mode})
+                        {emailDeliveryInfo.fromEmail ? ` · From: ${emailDeliveryInfo.fromEmail}` : ''}
+                      </div>
+                      {emailDeliveryInfo.messageIds && emailDeliveryInfo.messageIds.length > 0 && (
+                        <div className="text-[#7dd3fc] truncate">
+                          Message ID: {emailDeliveryInfo.messageIds.join(', ')}
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </form>
               )}
 
@@ -544,6 +606,15 @@ export function AccountBillingView({
               <p className="text-[11px] text-zinc-300 leading-relaxed">
                 Get your personal remote session name, synced host key, and Cloud Relay plan across devices.
               </p>
+              {authMode === 'register' && (
+                <div className="sub7-well px-2.5 py-2 font-mono text-[11px] text-zinc-200">
+                  {mailtrapConfigured
+                    ? mailtrapMode === 'sandbox'
+                      ? 'Confirmation email test: Mailtrap Sandbox active (codes deliver to your Mailtrap Testing Inbox).'
+                      : 'Confirmation email test: Mailtrap Live Sending active (codes deliver to your email inbox).'
+                    : 'Email verification is disabled (MAILTRAP_API_TOKEN not configured).'}
+                </div>
+              )}
             </form>
           )}
         </div>
@@ -590,13 +661,22 @@ export function AccountBillingView({
               catalog.map((item) => {
                 const isBusy = busyItem === item.id;
                 const isCurrentPro = item.id === 'pro_monthly' && user?.proActive;
+                const displayPrice =
+                  item.priceFormatted ||
+                  formatCurrencyCents(
+                    typeof item.amountCents === 'number' ? item.amountCents : Math.round(item.priceUsd * 100),
+                    item.currency,
+                  );
+                const shortSuffix =
+                  item.shortInterval ?? (item.kind === 'subscription' ? '/mo' : '');
                 return (
                   <div key={item.id} className="sub7-panel p-3.5 flex flex-col justify-between space-y-3">
                     <div className="space-y-1.5">
                       <div className="flex items-baseline justify-between gap-2">
                         <h3 className="text-sm font-semibold text-white">{item.name}</h3>
                         <span className="font-mono text-sm font-bold text-[#7dd3fc] tabular-nums whitespace-nowrap">
-                          ${item.priceUsd} <span className="text-[10px] font-normal text-zinc-400">{item.intervalLabel}</span>
+                          {displayPrice}{' '}
+                          <span className="text-[10px] font-normal text-zinc-400">{item.intervalLabel}</span>
                         </span>
                       </div>
                       <p className="text-xs text-zinc-300 leading-relaxed">{item.summary}</p>
@@ -620,8 +700,8 @@ export function AccountBillingView({
                                 : isBusy
                                   ? 'Preparing...'
                                   : item.kind === 'subscription'
-                                    ? `Subscribe — $${item.priceUsd}/mo`
-                                    : `Buy Top-Up — $${item.priceUsd}`}
+                                    ? `Subscribe — ${displayPrice}${shortSuffix}`
+                                    : `Buy Top-Up — ${displayPrice}`}
                         </span>
                       </button>
 
@@ -659,7 +739,7 @@ export function AccountBillingView({
             </div>
           ) : orders.length === 0 ? (
             <div className="px-4 py-5 text-xs font-mono text-zinc-400">
-              No purchases or top-up packs yet. Choose Pro Monthly or a $5 / $15 Top-Up Pack above when ready.
+              No purchases or top-up packs yet. Choose a plan or top-up pack above when ready.
             </div>
           ) : (
             <table className="w-full text-left font-mono text-xs">
@@ -680,7 +760,7 @@ export function AccountBillingView({
                     <td className="px-3.5 py-2 whitespace-nowrap">{order.itemId}</td>
                     <td className="px-3.5 py-2 uppercase text-zinc-400">{order.provider}</td>
                     <td className="px-3.5 py-2 text-right tabular-nums">
-                      ${(order.amountCents / 100).toFixed(2)}
+                      {formatCurrencyCents(order.amountCents, order.currency)}
                     </td>
                     <td className="px-3.5 py-2 uppercase text-[#38bdf8]">{order.status}</td>
                     <td className="px-3.5 py-2 text-right tabular-nums whitespace-nowrap text-zinc-400">

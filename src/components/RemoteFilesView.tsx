@@ -1122,7 +1122,7 @@ export function RemoteFilesView({
                             key={entry.path}
                             className="hover:bg-[#06407a]/35 transition-colors"
                           >
-                            <td className="px-3.5 py-2 max-w-[260px] sm:max-w-md">
+                            <td className="px-3.5 py-2 max-w-[280px] sm:max-w-lg">
                               {isDir ? (
                                 <button
                                   type="button"
@@ -1133,10 +1133,15 @@ export function RemoteFilesView({
                                   <span className="truncate font-mono">{entry.name}</span>
                                 </button>
                               ) : (
-                                <div className="inline-flex items-center gap-2.5 min-w-0 max-w-full">
-                                  {renderFileIcon(entry)}
+                                <div className="inline-flex items-baseline gap-2 min-w-0 max-w-full">
+                                  <span className="self-center shrink-0">{renderFileIcon(entry)}</span>
                                   <span className="truncate font-mono text-zinc-100" title={entry.name}>
                                     {entry.name}
+                                  </span>
+                                  <span className="shrink-0 font-mono text-[11px] text-[#7dd3fc] tabular-nums">
+                                    {entry.size < 1024
+                                      ? `${Math.max(0, entry.size)} B`
+                                      : `${(entry.size / 1024).toFixed(1)} KB`}
                                   </span>
                                 </div>
                               )}

@@ -39,11 +39,16 @@ export interface PlanCatalogItem {
   name: string;
   kind: 'subscription' | 'pack';
   priceUsd: number;
+  amountCents?: number;
+  currency?: string;
+  priceFormatted?: string;
   intervalLabel: string;
+  shortInterval?: string;
   summary: string;
   addSeconds: number;
   addBytes: number;
   stripePriceConfigured: boolean;
+  priceSource?: 'stripe' | 'env-amount' | 'fallback';
 }
 
 export interface FreePlanConfig {
@@ -78,9 +83,18 @@ interface AuthContextValue {
     error?: string;
     verificationSent?: boolean;
     verificationError?: string | null;
+    verificationFromEmail?: string | null;
+    verificationMessageIds?: string[];
+    mailtrapMode?: 'live' | 'sandbox' | 'disabled';
   }>;
   verifyEmail: (code: string) => Promise<{ ok: boolean; error?: string }>;
-  resendVerificationCode: () => Promise<{ ok: boolean; error?: string }>;
+  resendVerificationCode: () => Promise<{
+    ok: boolean;
+    error?: string;
+    mode?: 'live' | 'sandbox' | 'disabled';
+    fromEmail?: string;
+    messageIds?: string[];
+  }>;
   logout: () => Promise<void>;
   refreshProfile: () => Promise<void>;
   rotateHostKey: () => Promise<{ ok: boolean; error?: string }>;
@@ -241,6 +255,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         mailtrapMode?: 'live' | 'sandbox' | 'disabled';
         verificationSent?: boolean;
         verificationError?: string | null;
+        verificationFromEmail?: string | null;
+        verificationMessageIds?: string[];
         storageBackend?: 'mongodb' | 'standalone-file';
         dbName?: string;
       };
@@ -258,6 +274,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         ok: true,
         verificationSent: data.verificationSent,
         verificationError: data.verificationError,
+        verificationFromEmail: data.verificationFromEmail,
+        verificationMessageIds: data.verificationMessageIds,
+        mailtrapMode: data.mailtrapMode,
       };
     } catch {
       return { ok: false, error: 'Network error during registration.' };
@@ -310,12 +329,20 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       const data = (await res.json()) as {
         user?: AccountProfile;
         error?: string;
+        mode?: 'live' | 'sandbox' | 'disabled';
+        fromEmail?: string;
+        messageIds?: string[];
       };
       if (!res.ok) {
         return { ok: false, error: data.error || 'Failed to resend confirmation code.' };
       }
       if (data.user) setUser(data.user);
-      return { ok: true };
+      return {
+        ok: true,
+        mode: data.mode,
+        fromEmail: data.fromEmail,
+        messageIds: data.messageIds,
+      };
     } catch {
       return { ok: false, error: 'Network error requesting confirmation code.' };
     } finally {

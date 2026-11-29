@@ -47,7 +47,11 @@ import {
   getRelayPlanConfig,
   type StoredUserDoc,
 } from './src/server/accountStore.ts';
-import { getMailtrapConfig, sendVerificationCodeEmail } from './src/server/mailtrap.ts';
+import {
+  getLastMailtrapStatus,
+  getMailtrapConfig,
+  sendVerificationCodeEmail,
+} from './src/server/mailtrap.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -569,12 +573,215 @@ async function startServer(): Promise<void> {
   const accountStore = new StandaloneAccountStore();
   await accountStore.init();
 
-  const stripeSecret = process.env.STRIPE_SECRET_KEY?.trim() || '';
-  const stripeWebhookSecret = process.env.STRIPE_WEBHOOK_SECRET?.trim() || '';
+  function cleanSecretEnv(raw: string | undefined): string {
+    return (raw?.trim() || '').replace(/^['"]+|['"]+$/g, '').trim();
+  }
+
+  const stripeSecret = cleanSecretEnv(process.env.STRIPE_SECRET_KEY);
+  const stripeWebhookSecret = cleanSecretEnv(process.env.STRIPE_WEBHOOK_SECRET);
   const stripe = stripeSecret ? new Stripe(stripeSecret) : null;
   const devSandboxAllowed =
     process.env.NODE_ENV !== 'production' ||
     process.env.ALLOW_DEV_BILLING_SANDBOX?.trim().toLowerCase() === 'true';
+
+  interface ResolvedCatalogItem {
+    id: BillingItemId;
+    name: string;
+    kind: 'subscription' | 'pack';
+    priceUsd: number;
+    amountCents: number;
+    currency: string;
+    priceFormatted: string;
+    intervalLabel: string;
+    shortInterval: string;
+    summary: string;
+    addSeconds: number;
+    addBytes: number;
+    stripePriceConfigured: boolean;
+    priceSource: 'stripe' | 'env-amount' | 'fallback';
+    priceError?: string;
+    resolvedPriceId?: string;
+  }
+
+  function parseNumericPriceCents(raw: string): number | null {
+    const cleaned = raw.replace(/[$€£,\s]/g, '');
+    if (!/^\d+(?:\.\d{1,2})?$/.test(cleaned)) return null;
+    const val = Number(cleaned);
+    if (!Number.isFinite(val) || val <= 0) return null;
+    return Math.round(val * 100);
+  }
+
+  function formatMoneyFromCents(amountCents: number, currency: string): string {
+    const upper = (currency || 'usd').toUpperCase();
+    const whole = amountCents % 100 === 0;
+    try {
+      return new Intl.NumberFormat('en-US', {
+        style: 'currency',
+        currency: upper,
+        minimumFractionDigits: whole ? 0 : 2,
+        maximumFractionDigits: 2,
+      }).format(amountCents / 100);
+    } catch {
+      return `${upper} ${(amountCents / 100).toFixed(whole ? 0 : 2)}`;
+    }
+  }
+
+  function formatStripeInterval(
+    price: Stripe.Price,
+    fallbackKind: 'subscription' | 'pack',
+    fallbackIntervalLabel: string,
+  ): { intervalLabel: string; shortInterval: string } {
+    if (price.recurring) {
+      const count = Math.max(1, price.recurring.interval_count || 1);
+      const unit = price.recurring.interval;
+      const intervalLabel = count === 1 ? `per ${unit}` : `every ${count} ${unit}s`;
+      const unitShort =
+        unit === 'month' ? 'mo' : unit === 'year' ? 'yr' : unit === 'week' ? 'wk' : 'd';
+      const shortInterval = count === 1 ? `/${unitShort}` : `/${count}${unitShort}`;
+      return { intervalLabel, shortInterval };
+    }
+    return {
+      intervalLabel: fallbackKind === 'pack' ? 'one-time' : fallbackIntervalLabel,
+      shortInterval: '',
+    };
+  }
+
+  let catalogCache: { expiresAt: number; items: ResolvedCatalogItem[] } | null = null;
+
+  async function getLiveCatalog(): Promise<ResolvedCatalogItem[]> {
+    const now = Date.now();
+    if (catalogCache && now < catalogCache.expiresAt) {
+      return catalogCache.items;
+    }
+
+    const entries = Object.values(BILLING_CATALOG);
+    const defaultCurrency = (cleanSecretEnv(process.env.STRIPE_CURRENCY) || 'usd').toLowerCase();
+    const resolved = await Promise.all(
+      entries.map(async (entry): Promise<ResolvedCatalogItem> => {
+        const priceId = cleanSecretEnv(process.env[entry.stripePriceEnvKey]);
+        const stripePriceConfigured = Boolean(priceId);
+        let priceError: string | undefined;
+
+        const literalCents = priceId ? parseNumericPriceCents(priceId) : null;
+        if (literalCents !== null) {
+          return {
+            id: entry.id,
+            name: entry.name,
+            kind: entry.kind,
+            priceUsd: literalCents / 100,
+            amountCents: literalCents,
+            currency: defaultCurrency,
+            priceFormatted: formatMoneyFromCents(literalCents, defaultCurrency),
+            intervalLabel: entry.intervalLabel,
+            shortInterval: entry.kind === 'subscription' ? '/mo' : '',
+            summary: entry.summary,
+            addSeconds: entry.addSeconds,
+            addBytes: entry.addBytes,
+            stripePriceConfigured: true,
+            priceSource: 'env-amount',
+          };
+        }
+
+        if (stripe && priceId) {
+          try {
+            let price: Stripe.Price | null = null;
+            let productObj: Stripe.Product | null = null;
+
+            if (priceId.startsWith('prod_')) {
+              const product = await stripe.products.retrieve(priceId, { expand: ['default_price'] });
+              if (!('deleted' in product && product.deleted)) {
+                productObj = product;
+                if (typeof product.default_price === 'object' && product.default_price) {
+                  price = product.default_price;
+                } else if (typeof product.default_price === 'string') {
+                  price = await stripe.prices.retrieve(product.default_price);
+                } else {
+                  const listed = await stripe.prices.list({ product: product.id, active: true, limit: 1 });
+                  price = listed.data[0] ?? null;
+                }
+              }
+            } else {
+              price = await stripe.prices.retrieve(priceId, { expand: ['product'] });
+              if (
+                typeof price.product === 'object' &&
+                price.product &&
+                !('deleted' in price.product && price.product.deleted)
+              ) {
+                productObj = price.product as Stripe.Product;
+              }
+            }
+
+            if (price) {
+              const amountCents =
+                typeof price.unit_amount === 'number' ? price.unit_amount : entry.amountCents;
+              const currency = (price.currency || defaultCurrency).toLowerCase();
+              const name = productObj?.name?.trim() || entry.name;
+              const summary = productObj?.description?.trim() || entry.summary;
+              const { intervalLabel, shortInterval } = formatStripeInterval(
+                price,
+                entry.kind,
+                entry.intervalLabel,
+              );
+              return {
+                id: entry.id,
+                name,
+                kind: price.recurring ? 'subscription' : 'pack',
+                priceUsd: amountCents / 100,
+                amountCents,
+                currency,
+                priceFormatted: formatMoneyFromCents(amountCents, currency),
+                intervalLabel,
+                shortInterval,
+                summary,
+                addSeconds: entry.addSeconds,
+                addBytes: entry.addBytes,
+                stripePriceConfigured,
+                priceSource: 'stripe',
+                resolvedPriceId: price.id,
+              };
+            }
+            priceError = 'No active Stripe Price found for configured ID.';
+          } catch (err) {
+            const rawMsg = err instanceof Error ? err.message : String(err);
+            priceError = rawMsg
+              .replace(/(sk|rk|pk|whsec|acct)_[A-Za-z0-9_]+/g, '$1_***')
+              .slice(0, 160);
+            console.warn(
+              `[stripe catalog] Failed to retrieve ${entry.stripePriceEnvKey}:`,
+              priceError,
+            );
+          }
+        }
+
+        return {
+          id: entry.id,
+          name: entry.name,
+          kind: entry.kind,
+          priceUsd: entry.priceUsd,
+          amountCents: entry.amountCents,
+          currency: defaultCurrency,
+          priceFormatted: formatMoneyFromCents(entry.amountCents, defaultCurrency),
+          intervalLabel: entry.intervalLabel,
+          shortInterval: entry.kind === 'subscription' ? '/mo' : '',
+          summary: entry.summary,
+          addSeconds: entry.addSeconds,
+          addBytes: entry.addBytes,
+          stripePriceConfigured,
+          priceSource: 'fallback',
+          ...(priceError ? { priceError } : {}),
+        };
+      }),
+    );
+
+    const anyLive = resolved.some((r) => r.priceSource === 'stripe' || r.priceSource === 'env-amount');
+    if (anyLive || !stripe) {
+      catalogCache = {
+        expiresAt: now + 5 * 60 * 1000,
+        items: resolved,
+      };
+    }
+    return resolved;
+  }
 
   const app = express();
   const loopDelayMonitor = monitorEventLoopDelay({ resolution: 20 });
@@ -632,6 +839,8 @@ async function startServer(): Promise<void> {
             userId,
             itemId,
             provider: 'stripe',
+            amountCents: typeof session.amount_total === 'number' ? session.amount_total : null,
+            currency: typeof session.currency === 'string' ? session.currency : null,
             stripeCustomerId: typeof session.customer === 'string' ? session.customer : null,
             stripeSubscriptionId:
               typeof session.subscription === 'string' ? session.subscription : null,
@@ -699,23 +908,16 @@ async function startServer(): Promise<void> {
       stripeConfigured: Boolean(stripe),
       mailtrapConfigured: mailtrap.configured,
       mailtrapMode: mailtrap.mode,
+      mailtrapInboxStatus: mailtrap.inboxStatus,
+      mailtrapFromEmail: mailtrap.fromEmail,
+      lastMailtrapStatus: getLastMailtrapStatus(),
     });
   });
 
-  app.get('/api/plans', (_req, res) => {
+  app.get('/api/plans', async (_req, res) => {
     const cfg = getRelayPlanConfig();
     const mailtrap = getMailtrapConfig();
-    const catalog = Object.values(BILLING_CATALOG).map((entry) => ({
-      id: entry.id,
-      name: entry.name,
-      kind: entry.kind,
-      priceUsd: entry.priceUsd,
-      intervalLabel: entry.intervalLabel,
-      summary: entry.summary,
-      addSeconds: entry.addSeconds,
-      addBytes: entry.addBytes,
-      stripePriceConfigured: Boolean(process.env[entry.stripePriceEnvKey]?.trim()),
-    }));
+    const catalog = (await getLiveCatalog()).map(({ resolvedPriceId: _omit, ...rest }) => rest);
     res.json({
       freeConfig: {
         sessionLimitSec: cfg.freeSessionLimitSec,
@@ -746,6 +948,8 @@ async function startServer(): Promise<void> {
 
     let verificationSent = false;
     let verificationError: string | null = null;
+    let verificationFromEmail: string | null = null;
+    let verificationMessageIds: string[] = [];
     if (mailtrap.configured && result.verificationCode) {
       const sent = await sendVerificationCodeEmail({
         toEmail: result.user.email,
@@ -755,6 +959,8 @@ async function startServer(): Promise<void> {
       });
       if (sent.ok) {
         verificationSent = true;
+        verificationFromEmail = sent.fromEmail;
+        verificationMessageIds = sent.messageIds;
         recordAudit(
           'auth',
           'user:email-code-sent',
@@ -779,6 +985,8 @@ async function startServer(): Promise<void> {
       mailtrapMode: mailtrap.mode,
       verificationSent,
       verificationError,
+      verificationFromEmail,
+      verificationMessageIds,
       ...accountStore.getStorageInfo(),
     });
   });
@@ -845,10 +1053,12 @@ async function startServer(): Promise<void> {
       res.status(502).json({ error: `Mailtrap send failed: ${sent.error}` });
       return;
     }
-    recordAudit('auth', 'user:email-code-sent', `Resent verification code to ${issued.user.email}`);
+    recordAudit('auth', 'user:email-code-sent', `Resent verification code to ${issued.user.email} (${sent.mode})`);
     res.json({
       ok: true,
       mode: sent.mode,
+      fromEmail: sent.fromEmail,
+      messageIds: sent.messageIds,
       expiresMinutes: issued.expiresMinutes,
       user: accountStore.toPublicProfile(issued.user),
     });
@@ -920,10 +1130,14 @@ async function startServer(): Promise<void> {
     }
     const itemId = rawItemId as BillingItemId;
     const entry = BILLING_CATALOG[itemId];
-    const priceId = process.env[entry.stripePriceEnvKey]?.trim();
+    const liveCatalog = await getLiveCatalog();
+    const liveEntry = liveCatalog.find((c) => c.id === itemId);
+    const rawPriceValue = cleanSecretEnv(process.env[entry.stripePriceEnvKey]);
+    const literalCents = rawPriceValue ? parseNumericPriceCents(rawPriceValue) : null;
+    const priceId = liveEntry?.resolvedPriceId || (literalCents === null ? rawPriceValue : '');
     const user = req.authUser!;
 
-    if (!stripe || !priceId) {
+    if (!stripe || (!priceId && literalCents === null)) {
       res.status(503).json({
         error: `Stripe checkout is not configured yet. Set STRIPE_SECRET_KEY and ${entry.stripePriceEnvKey} in .env.`,
         devSandboxAllowed,
@@ -931,17 +1145,35 @@ async function startServer(): Promise<void> {
       return;
     }
 
-    const rawAppUrl = process.env.APP_URL?.trim();
+    const rawAppUrl = cleanSecretEnv(process.env.APP_URL);
     const baseUrl =
       rawAppUrl && /^https?:\/\//i.test(rawAppUrl)
         ? rawAppUrl.replace(/\/+$/, '')
         : `${req.protocol}://${req.get('host')}`;
 
     try {
+      const checkoutKind = liveEntry?.kind ?? entry.kind;
+      const lineItems: Stripe.Checkout.SessionCreateParams.LineItem[] = priceId
+        ? [{ price: priceId, quantity: 1 }]
+        : [
+            {
+              price_data: {
+                currency: liveEntry?.currency || 'usd',
+                unit_amount: literalCents!,
+                product_data: {
+                  name: liveEntry?.name || entry.name,
+                  description: liveEntry?.summary || entry.summary,
+                },
+                ...(checkoutKind === 'subscription' ? { recurring: { interval: 'month' } } : {}),
+              },
+              quantity: 1,
+            },
+          ];
+
       const session = await stripe.checkout.sessions.create({
-        mode: entry.kind === 'subscription' ? 'subscription' : 'payment',
+        mode: checkoutKind === 'subscription' ? 'subscription' : 'payment',
         customer_email: user.email,
-        line_items: [{ price: priceId, quantity: 1 }],
+        line_items: lineItems,
         metadata: {
           userId: user.id,
           itemId: entry.id,
@@ -974,12 +1206,16 @@ async function startServer(): Promise<void> {
     }
     const itemId = rawItemId as BillingItemId;
     const user = req.authUser!;
+    const liveCatalog = await getLiveCatalog();
+    const liveEntry = liveCatalog.find((c) => c.id === itemId);
     const orderId = `sandbox_${crypto.randomUUID()}`;
     const result = await accountStore.applyBillingOrder({
       orderId,
       userId: user.id,
       itemId,
       provider: 'sandbox',
+      amountCents: liveEntry?.amountCents ?? null,
+      currency: liveEntry?.currency ?? null,
     });
     if (!result.user) {
       res.status(404).json({ error: 'Account not found.' });
@@ -1417,6 +1653,68 @@ async function startServer(): Promise<void> {
     recordAudit('admin', `user:${action}`, result.detail);
     const overview = await buildAdminOverview();
     res.json({ ok: true, detail: result.detail, overview });
+  });
+
+  app.delete('/api/admin/users/:userId', requireAdmin, async (req, res) => {
+    const userId = typeof req.params.userId === 'string' ? req.params.userId.trim() : '';
+    if (!userId) {
+      res.status(400).json({ error: 'Invalid user ID.' });
+      return;
+    }
+
+    const result = await accountStore.deleteUserById(userId);
+    if (!result.ok) {
+      res.status(404).json({ error: result.error });
+      return;
+    }
+
+    for (const room of rooms.values()) {
+      if (room.ownerUserId === userId || room.hostUserId === userId) {
+        if (room.hostUserId === userId) room.hostUserId = null;
+        await refreshRoomEntitlement(room);
+        broadcastRoomQuota(room);
+        broadcastRoomState(room);
+      }
+    }
+
+    const detail = `Deleted normal user account ${result.email}`;
+    recordAudit('admin', 'user:deleted', detail);
+    const overview = await buildAdminOverview();
+    res.json({ ok: true, detail, overview });
+  });
+
+  app.post('/api/admin/mailtrap/test', requireAdmin, async (req, res) => {
+    const mailtrap = getMailtrapConfig();
+    if (!mailtrap.configured) {
+      res.status(503).json({ error: 'MAILTRAP_API_TOKEN is not configured on this server.' });
+      return;
+    }
+    const rawEmail = (req.body as { email?: unknown } | undefined)?.email;
+    const toEmail = typeof rawEmail === 'string' ? rawEmail.trim() : '';
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(toEmail)) {
+      res.status(400).json({ error: 'Enter a valid recipient email address.' });
+      return;
+    }
+    const testCode = String(Math.floor(100000 + Math.random() * 900000));
+    const sent = await sendVerificationCodeEmail({
+      toEmail,
+      toName: toEmail.split('@')[0] || 'Test User',
+      code: testCode,
+      expiresMinutes: 15,
+    });
+    if (!sent.ok) {
+      recordAudit('auth', 'mailtrap:test-failed', `Confirmation email test failed for ${toEmail}: ${sent.error}`);
+      res.status(502).json({ error: `Mailtrap send failed: ${sent.error}` });
+      return;
+    }
+    recordAudit('auth', 'mailtrap:test-sent', `Sent test confirmation email to ${toEmail} (${sent.mode})`);
+    res.json({
+      ok: true,
+      mode: sent.mode,
+      fromEmail: sent.fromEmail,
+      messageIds: sent.messageIds,
+      toEmail,
+    });
   });
 
   adminWss.on('connection', (ws: WebSocket) => {

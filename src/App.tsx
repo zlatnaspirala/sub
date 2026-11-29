@@ -77,8 +77,26 @@ function AppShell() {
   const [connectionMode, setConnectionMode] = useState<ConnectionMode>(initial.mode);
   const [directWsUrl, setDirectWsUrl] = useState<string | undefined>(initial.wsUrl);
   const [standaloneClient, setStandaloneClient] = useState<boolean>(initial.isStandaloneClient);
+  const [cookieAgreed, setCookieAgreed] = useState<boolean>(() => {
+    try {
+      return typeof window !== 'undefined' && window.localStorage.getItem('sub_cookie_consent') === '1';
+    } catch {
+      return false;
+    }
+  });
   const { user } = useAuth();
   const prevUserIdRef = useRef<string | null>(null);
+
+  const handleAcceptCookies = () => {
+    setCookieAgreed(true);
+    try {
+      if (typeof window !== 'undefined') {
+        window.localStorage.setItem('sub_cookie_consent', '1');
+      }
+    } catch {
+      // Ignore storage errors in restricted browsing contexts
+    }
+  };
 
   useEffect(() => {
     const nextUserId = user?.id ?? null;
@@ -290,7 +308,35 @@ function AppShell() {
         </nav>
       )}
 
-      <footer className="hidden md:block relative z-10 border-t border-[#7f8794] bg-black text-xs text-zinc-200">
+      <footer
+        className={`relative z-10 border-t border-[#7f8794] bg-black text-xs text-zinc-200 ${
+          !standaloneClient ? 'pb-12 md:pb-0' : ''
+        }`}
+      >
+        {!cookieAgreed && (
+          <div className="border-b border-[#0284c7]/50 bg-[#041426] px-3 py-1.5">
+            <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-2 text-[11px] text-zinc-300">
+              <span>
+                We use essential cookies and local storage for sessions and preferences.{' '}
+                <a
+                  href="https://maximumroulette.com/private-policy.html"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-[#7dd3fc] hover:text-white underline underline-offset-2"
+                >
+                  Privacy Policy
+                </a>
+              </span>
+              <button
+                type="button"
+                onClick={handleAcceptCookies}
+                className="sub7-btn px-2.5 py-0.5 text-[11px] font-medium text-white shrink-0 cursor-pointer"
+              >
+                Agree
+              </button>
+            </div>
+          </div>
+        )}
         <div className="mx-auto flex max-w-[1440px] flex-col sm:flex-row">
           <div className="border-b sm:border-b-0 sm:border-r border-[#7f8794] px-3 py-1.5 font-mono text-zinc-300 shrink-0">
             sub v1.0.0
@@ -298,8 +344,27 @@ function AppShell() {
           <div className="flex-1 border-b sm:border-b-0 sm:border-r border-[#7f8794] px-3 py-1.5 font-mono text-zinc-300">
             magic remote controlling of machine
           </div>
-          <div className="px-3 py-1.5 font-mono text-[#7dd3fc] shrink-0">
-            created by nidza with google studio
+          <div className="flex flex-wrap items-center gap-3 px-3 py-1.5 font-mono text-[#7dd3fc] shrink-0">
+            <span>
+              created by{' '}
+              <a
+                href="https://maximumroulette.com"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="hover:text-white underline underline-offset-2"
+              >
+                nidza · Maximum Roulette
+              </a>
+            </span>
+            <span className="text-zinc-600">|</span>
+            <a
+              href="https://maximumroulette.com/private-policy.html"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="hover:text-white underline underline-offset-2"
+            >
+              Privacy Policy
+            </a>
           </div>
         </div>
       </footer>

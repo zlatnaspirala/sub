@@ -7,12 +7,15 @@ import {
   Database,
   KeyRound,
   Lock,
+  Mail,
   Radio,
   RefreshCw,
   Search,
+  Send,
   Server,
   ShieldCheck,
   ShieldOff,
+  Trash2,
   Users,
   Zap,
 } from 'lucide-react';
@@ -49,8 +52,18 @@ function formatBytes(bytes: number): string {
   return `${Math.round(n)} B`;
 }
 
-function formatUsd(cents: number): string {
-  return `$${(Math.max(0, cents) / 100).toFixed(2)}`;
+function formatUsd(cents: number, currency = 'usd'): string {
+  const upper = (currency || 'usd').toUpperCase();
+  try {
+    return new Intl.NumberFormat('en-US', {
+      style: 'currency',
+      currency: upper,
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    }).format(Math.max(0, cents) / 100);
+  } catch {
+    return `${upper} ${(Math.max(0, cents) / 100).toFixed(2)}`;
+  }
 }
 
 function SparklineChart({
@@ -130,6 +143,9 @@ export function AdminMonitorView({ onNavigateToStudio }: AdminMonitorViewProps) 
   const [userSearch, setUserSearch] = useState('');
   const [tierFilter, setTierFilter] = useState<'all' | PlanTier>('all');
   const [auditFilter, setAuditFilter] = useState<'all' | AdminAuditCategory>('all');
+  const [confirmDeleteUserId, setConfirmDeleteUserId] = useState<string | null>(null);
+  const [testEmailAddress, setTestEmailAddress] = useState('');
+  const [testEmailBusy, setTestEmailBusy] = useState(false);
   const wsRef = useRef<WebSocket | null>(null);
 
   const fetchStatus = useCallback(async () => {
@@ -389,6 +405,75 @@ export function AdminMonitorView({ onNavigateToStudio }: AdminMonitorViewProps) 
       setFeedback({ ok: false, text: 'Network error updating account.' });
     } finally {
       setActionBusy(null);
+    }
+  }
+
+  async function handleDeleteUser(userId: string) {
+    if (!adminToken) return;
+    setActionBusy(`${userId}:delete`);
+    setFeedback(null);
+    try {
+      const res = await fetch(`/api/admin/users/${encodeURIComponent(userId)}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${adminToken}` },
+      });
+      const data = (await res.json()) as {
+        ok?: boolean;
+        detail?: string;
+        error?: string;
+        overview?: AdminOverviewSnapshot;
+      };
+      if (!res.ok) {
+        setFeedback({ ok: false, text: data.error || 'Failed to delete user.' });
+        return;
+      }
+      setConfirmDeleteUserId(null);
+      if (data.overview) setOverview(data.overview);
+      setFeedback({ ok: true, text: data.detail || 'Normal user account deleted.' });
+    } catch {
+      setFeedback({ ok: false, text: 'Network error deleting user.' });
+    } finally {
+      setActionBusy(null);
+    }
+  }
+
+  async function handleSendTestEmail(e: FormEvent) {
+    e.preventDefault();
+    if (!adminToken || !testEmailAddress.trim()) return;
+    setTestEmailBusy(true);
+    setFeedback(null);
+    try {
+      const res = await fetch('/api/admin/mailtrap/test', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${adminToken}`,
+        },
+        body: JSON.stringify({ email: testEmailAddress.trim() }),
+      });
+      const data = (await res.json()) as {
+        ok?: boolean;
+        mode?: string;
+        fromEmail?: string;
+        messageIds?: string[];
+        toEmail?: string;
+        error?: string;
+      };
+      if (!res.ok) {
+        setFeedback({ ok: false, text: data.error || 'Confirmation email test failed.' });
+        return;
+      }
+      const idStr =
+        data.messageIds && data.messageIds.length > 0 ? ` · ID: ${data.messageIds[0]}` : '';
+      setFeedback({
+        ok: true,
+        text: `Confirmation test email sent to ${data.toEmail} via Mailtrap (${data.mode}, from ${data.fromEmail})${idStr}.`,
+      });
+      void fetchOverview();
+    } catch {
+      setFeedback({ ok: false, text: 'Network error running confirmation email test.' });
+    } finally {
+      setTestEmailBusy(false);
     }
   }
 
@@ -1077,10 +1162,31 @@ export function AdminMonitorView({ onNavigateToStudio }: AdminMonitorViewProps) 
                               type="button"
                               onClick={() => void handleUserAction(u.id, 'revoke_sessions')}
                               disabled={actionBusy === `${u.id}:revoke_sessions`}
-                              className="sub7-btn px-2 py-1 text-[11px] text-red-300 cursor-pointer disabled:opacity-50"
+                              className="sub7-btn px-2 py-1 text-[11px] text-amber-200 cursor-pointer disabled:opacity-50"
                             >
                               Revoke Auth
                             </button>
+                            {confirmDeleteUserId === u.id ? (
+                              <button
+                                type="button"
+                                onClick={() => void handleDeleteUser(u.id)}
+                                disabled={actionBusy === `${u.id}:delete`}
+                                className="sub7-btn inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-red-300 border-red-400 cursor-pointer disabled:opacity-50"
+                              >
+                                <Trash2 className="h-3 w-3" />
+                                <span>Confirm Delete</span>
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteUserId(u.id)}
+                                disabled={Boolean(actionBusy)}
+                                className="sub7-btn inline-flex items-center gap-1 px-2 py-1 text-[11px] text-red-300 cursor-pointer disabled:opacity-50"
+                              >
+                                <Trash2 className="h-3 w-3" />
+                                <span>Delete</span>
+                              </button>
+                            )}
                           </div>
                         </td>
                       </tr>
@@ -1089,6 +1195,41 @@ export function AdminMonitorView({ onNavigateToStudio }: AdminMonitorViewProps) 
                 </table>
               </div>
             )}
+          </div>
+
+          {/* Register Confirmation Email Test */}
+          <div className="sub7-panel overflow-hidden">
+            <div className="sub7-titlebar flex flex-wrap items-center justify-between gap-2 px-3 py-2">
+              <span className="inline-flex items-center gap-2 text-xs font-semibold text-white">
+                <Mail className="h-3.5 w-3.5 text-[#38bdf8]" />
+                <span>Registration Confirmation Email Test</span>
+              </span>
+              <span className="font-mono text-[11px] text-[#e0e4ff]">
+                Mailtrap: {overview.server.mailtrapConfigured ? overview.server.mailtrapMode.toUpperCase() : 'DISABLED'}
+              </span>
+            </div>
+            <form
+              onSubmit={(e) => void handleSendTestEmail(e)}
+              className="bg-black p-3 flex flex-col gap-2 sm:flex-row sm:items-center"
+            >
+              <input
+                type="email"
+                required
+                value={testEmailAddress}
+                onChange={(e) => setTestEmailAddress(e.target.value)}
+                placeholder="recipient@example.com"
+                aria-label="Test confirmation email recipient"
+                className="sub7-well flex-1 min-h-[36px] px-2.5 py-1 font-mono text-xs text-white focus:border-[#737dff] focus:outline-none"
+              />
+              <button
+                type="submit"
+                disabled={testEmailBusy || !overview.server.mailtrapConfigured}
+                className="sub7-btn-active inline-flex min-h-[36px] items-center justify-center gap-1.5 px-3.5 py-1 text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+              >
+                <Send className="h-3.5 w-3.5" />
+                <span>{testEmailBusy ? 'Sending...' : 'Send Confirmation Email Test'}</span>
+              </button>
+            </form>
           </div>
 
           {/* Billing Orders Ledger */}
@@ -1130,7 +1271,7 @@ export function AdminMonitorView({ onNavigateToStudio }: AdminMonitorViewProps) 
                         <td className="px-3 py-2 text-[#38bdf8]">{o.itemId}</td>
                         <td className="px-3 py-2 text-zinc-300">{o.provider}</td>
                         <td className="px-3 py-2 text-right text-emerald-400">
-                          {formatUsd(o.amountCents)}
+                          {formatUsd(o.amountCents, o.currency)}
                         </td>
                         <td className="px-3 py-2 text-right text-zinc-500 truncate max-w-[180px]">
                           {o.orderId}

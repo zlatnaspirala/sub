@@ -5,8 +5,24 @@ export interface MailtrapConfig {
   mode: MailtrapMode;
   apiToken: string;
   inboxId: string;
+  inboxStatus: 'empty' | 'numeric-id' | 'ignored-non-numeric' | 'overridden-live';
   fromEmail: string;
   fromName: string;
+}
+
+export interface MailtrapLastStatus {
+  ts: number;
+  mode: MailtrapMode;
+  ok: boolean;
+  httpStatus: number | null;
+  error: string | null;
+  fromEmail: string;
+}
+
+let lastMailtrapStatus: MailtrapLastStatus | null = null;
+
+export function getLastMailtrapStatus(): MailtrapLastStatus | null {
+  return lastMailtrapStatus;
 }
 
 function escapeHtml(raw: string): string {
@@ -18,11 +34,29 @@ function escapeHtml(raw: string): string {
     .replaceAll("'", '&#39;');
 }
 
+function cleanEnvValue(raw: string | undefined): string {
+  const trimmed = raw?.trim() || '';
+  return trimmed.replace(/^['"]+|['"]+$/g, '').trim();
+}
+
 export function getMailtrapConfig(): MailtrapConfig {
-  const apiToken = process.env.MAILTRAP_API_TOKEN?.trim() || '';
-  const inboxId = process.env.MAILTRAP_INBOX_ID?.trim() || '';
-  const fromEmail = process.env.MAILTRAP_FROM_EMAIL?.trim() || 'hello@demomailtrap.co';
-  const fromName = process.env.MAILTRAP_FROM_NAME?.trim() || 'sub';
+  const apiToken = cleanEnvValue(process.env.MAILTRAP_API_TOKEN);
+  const rawInboxId = cleanEnvValue(process.env.MAILTRAP_INBOX_ID);
+  const modeOverride = cleanEnvValue(process.env.MAILTRAP_MODE).toLowerCase();
+  const fromEmail = cleanEnvValue(process.env.MAILTRAP_FROM_EMAIL) || 'hello@demomailtrap.co';
+  const fromName = cleanEnvValue(process.env.MAILTRAP_FROM_NAME) || 'sub';
+
+  const isNumericInbox = /^[1-9]\d*$/.test(rawInboxId);
+  let inboxId = '';
+  let inboxStatus: MailtrapConfig['inboxStatus'] = 'empty';
+  if (modeOverride === 'live') {
+    inboxStatus = 'overridden-live';
+  } else if (isNumericInbox) {
+    inboxId = rawInboxId;
+    inboxStatus = 'numeric-id';
+  } else if (rawInboxId.length > 0) {
+    inboxStatus = 'ignored-non-numeric';
+  }
 
   if (!apiToken) {
     return {
@@ -30,6 +64,7 @@ export function getMailtrapConfig(): MailtrapConfig {
       mode: 'disabled',
       apiToken: '',
       inboxId,
+      inboxStatus,
       fromEmail,
       fromName,
     };
@@ -40,6 +75,7 @@ export function getMailtrapConfig(): MailtrapConfig {
     mode: inboxId ? 'sandbox' : 'live',
     apiToken,
     inboxId,
+    inboxStatus,
     fromEmail,
     fromName,
   };
@@ -50,10 +86,22 @@ export async function sendVerificationCodeEmail(params: {
   toName: string;
   code: string;
   expiresMinutes: number;
-}): Promise<{ ok: true; mode: MailtrapMode } | { ok: false; error: string }> {
+}): Promise<
+  | { ok: true; mode: MailtrapMode; fromEmail: string; messageIds: string[] }
+  | { ok: false; error: string }
+> {
   const cfg = getMailtrapConfig();
   if (!cfg.configured) {
-    return { ok: false, error: 'MAILTRAP_API_TOKEN is not configured.' };
+    const error = 'MAILTRAP_API_TOKEN is not configured.';
+    lastMailtrapStatus = {
+      ts: Date.now(),
+      mode: 'disabled',
+      ok: false,
+      httpStatus: null,
+      error,
+      fromEmail: cfg.fromEmail,
+    };
+    return { ok: false, error };
   }
 
   const endpoint =
@@ -142,14 +190,46 @@ export async function sendVerificationCodeEmail(params: {
       } catch {
         // Keep HTTP status fallback
       }
+      lastMailtrapStatus = {
+        ts: Date.now(),
+        mode: cfg.mode,
+        ok: false,
+        httpStatus: response.status,
+        error: detail,
+        fromEmail: cfg.fromEmail,
+      };
       return { ok: false, error: detail };
     }
 
-    return { ok: true, mode: cfg.mode };
-  } catch (err) {
-    return {
-      ok: false,
-      error: err instanceof Error ? err.message : 'Network error reaching Mailtrap.',
+    let messageIds: string[] = [];
+    try {
+      const okJson = (await response.json()) as { message_ids?: unknown };
+      if (Array.isArray(okJson.message_ids)) {
+        messageIds = okJson.message_ids.filter((id): id is string => typeof id === 'string');
+      }
+    } catch {
+      // Ignore optional body parse
+    }
+
+    lastMailtrapStatus = {
+      ts: Date.now(),
+      mode: cfg.mode,
+      ok: true,
+      httpStatus: response.status,
+      error: null,
+      fromEmail: cfg.fromEmail,
     };
+    return { ok: true, mode: cfg.mode, fromEmail: cfg.fromEmail, messageIds };
+  } catch (err) {
+    const error = err instanceof Error ? err.message : 'Network error reaching Mailtrap.';
+    lastMailtrapStatus = {
+      ts: Date.now(),
+      mode: cfg.mode,
+      ok: false,
+      httpStatus: null,
+      error,
+      fromEmail: cfg.fromEmail,
+    };
+    return { ok: false, error };
   }
 }
