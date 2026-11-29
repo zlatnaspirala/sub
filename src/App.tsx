@@ -1,18 +1,29 @@
-import { useState } from 'react';
-import { LayoutGrid, Monitor, Sliders, Terminal } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { CreditCard, FolderOpen, LayoutGrid, Monitor, Sliders, Terminal } from 'lucide-react';
 import { DiscreteArtBackground } from './components/DiscreteArtBackground.tsx';
 import { FeasibilityView } from './components/FeasibilityView.tsx';
 import { LiveStudioView, type ConnectionMode } from './components/LiveStudioView.tsx';
+import { RemoteFilesView } from './components/RemoteFilesView.tsx';
 import { HostAgentsView } from './components/HostAgentsView.tsx';
 import { PipelineMathView } from './components/PipelineMathView.tsx';
+import { AccountBillingView } from './components/AccountBillingView.tsx';
+import { AdminMonitorView } from './components/AdminMonitorView.tsx';
+import { OfflineIndicator, PWAInstallPrompt } from './components/PWAInstallPrompt.tsx';
+import { AuthProvider, useAuth } from './context/AuthContext.tsx';
 import type { PeerRole } from './types/protocol.ts';
 
-type AppTab = 'feasibility' | 'studio' | 'agents' | 'pipeline';
+type AppTab = 'feasibility' | 'studio' | 'files' | 'agents' | 'pipeline' | 'account' | 'admin';
+
+function isSubAdminPath(pathname: string): boolean {
+  const normalized = pathname.replace(/\/+$/, '') || '/';
+  return normalized === '/sub-admin';
+}
 
 function getInitialRouteState(): {
   tab: AppTab;
   role: PeerRole;
   sessionId: string;
+  hasExplicitSessionParam: boolean;
   mode: ConnectionMode;
   wsUrl?: string;
   isStandaloneClient: boolean;
@@ -22,6 +33,7 @@ function getInitialRouteState(): {
       tab: 'feasibility',
       role: 'host',
       sessionId: 'desk-main',
+      hasExplicitSessionParam: false,
       mode: 'nat-relay',
       isStandaloneClient: false,
     };
@@ -33,32 +45,88 @@ function getInitialRouteState(): {
   const modeParam = params.get('mode');
   const wsParam = params.get('ws');
   const clientParam = params.get('client');
+  const onAdminRoute = isSubAdminPath(window.location.pathname);
 
   const isStandaloneClient = clientParam === '1' || clientParam === 'true';
   const tab: AppTab = isStandaloneClient
     ? 'studio'
-    : viewParam === 'studio' || viewParam === 'agents' || viewParam === 'pipeline' || viewParam === 'feasibility'
-      ? viewParam
-      : 'feasibility';
+    : onAdminRoute || viewParam === 'admin'
+      ? 'admin'
+      : viewParam === 'studio' ||
+          viewParam === 'files' ||
+          viewParam === 'agents' ||
+          viewParam === 'pipeline' ||
+          viewParam === 'account' ||
+          viewParam === 'feasibility'
+        ? viewParam
+        : 'feasibility';
   const role: PeerRole = roleParam === 'viewer' ? 'viewer' : 'host';
-  const sessionId = sessionParam?.trim() || 'desk-main';
+  const trimmedSession = sessionParam?.trim() || '';
+  const hasExplicitSessionParam = trimmedSession.length > 0;
+  const sessionId = trimmedSession || 'desk-main';
   const mode: ConnectionMode = modeParam === 'direct-node' ? 'direct-node' : 'nat-relay';
   const wsUrl = wsParam?.trim() || undefined;
 
-  return { tab, role, sessionId, mode, wsUrl, isStandaloneClient };
+  return { tab, role, sessionId, hasExplicitSessionParam, mode, wsUrl, isStandaloneClient };
 }
 
-export default function App() {
+function AppShell() {
   const [initial] = useState(getInitialRouteState);
   const [activeTab, setActiveTab] = useState<AppTab>(initial.tab);
   const [sessionId, setSessionId] = useState<string>(initial.sessionId);
+  const [connectionMode, setConnectionMode] = useState<ConnectionMode>(initial.mode);
+  const [directWsUrl, setDirectWsUrl] = useState<string | undefined>(initial.wsUrl);
   const [standaloneClient, setStandaloneClient] = useState<boolean>(initial.isStandaloneClient);
+  const { user } = useAuth();
+  const prevUserIdRef = useRef<string | null>(null);
 
-  const navItems: Array<{ id: AppTab; label: string; mobileLabel: string; icon: typeof LayoutGrid }> = [
+  useEffect(() => {
+    const nextUserId = user?.id ?? null;
+    if (nextUserId !== prevUserIdRef.current) {
+      if (user?.defaultSessionId && !initial.hasExplicitSessionParam) {
+        setSessionId(user.defaultSessionId);
+      } else if (!user && prevUserIdRef.current !== null) {
+        setSessionId(initial.hasExplicitSessionParam ? initial.sessionId : 'desk-main');
+      }
+      prevUserIdRef.current = nextUserId;
+    }
+  }, [initial.hasExplicitSessionParam, initial.sessionId, user]);
+
+  const navigateToTab = useCallback((nextTab: AppTab) => {
+    setStandaloneClient(false);
+    setActiveTab(nextTab);
+    if (typeof window === 'undefined') return;
+    const url = new URL(window.location.href);
+    if (nextTab === 'admin') {
+      if (!isSubAdminPath(url.pathname)) {
+        url.pathname = '/sub-admin';
+        url.searchParams.delete('view');
+        window.history.pushState({}, '', url.toString());
+      }
+    } else if (isSubAdminPath(url.pathname) || url.searchParams.get('view') === 'admin') {
+      url.pathname = '/';
+      url.searchParams.delete('view');
+      window.history.pushState({}, '', url.toString());
+    }
+  }, []);
+
+  useEffect(() => {
+    const handlePopState = () => {
+      const next = getInitialRouteState();
+      setStandaloneClient(next.isStandaloneClient);
+      setActiveTab(next.tab);
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, []);
+
+  const navItems: Array<{ id: Exclude<AppTab, 'admin'>; label: string; mobileLabel: string; icon: typeof LayoutGrid }> = [
     { id: 'feasibility', label: 'Overview', mobileLabel: 'Overview', icon: LayoutGrid },
     { id: 'studio', label: 'Remote Desktop', mobileLabel: 'Desktop', icon: Monitor },
+    { id: 'files', label: 'Files', mobileLabel: 'Files', icon: FolderOpen },
     { id: 'agents', label: 'Host Code', mobileLabel: 'Host', icon: Terminal },
     { id: 'pipeline', label: 'Pipeline Math', mobileLabel: 'Math', icon: Sliders },
+    { id: 'account', label: 'Account & Plans', mobileLabel: 'Plans', icon: CreditCard },
   ];
 
   const exitStandaloneClient = () => {
@@ -82,8 +150,7 @@ export default function App() {
             href="#feasibility"
             onClick={(e) => {
               e.preventDefault();
-              setStandaloneClient(false);
-              setActiveTab('feasibility');
+              navigateToTab('feasibility');
             }}
             className="text-base font-bold tracking-wide text-white whitespace-nowrap shrink-0"
           >
@@ -102,7 +169,7 @@ export default function App() {
                 <button
                   key={item.id}
                   type="button"
-                  onClick={() => setActiveTab(item.id)}
+                  onClick={() => navigateToTab(item.id)}
                   className={`px-2.5 py-0.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                     activeTab === item.id
                       ? 'bg-[#06407a] text-white border border-white/70'
@@ -115,7 +182,7 @@ export default function App() {
             </nav>
           )}
 
-          <div className="flex items-center shrink-0">
+          <div className="flex items-center gap-2 shrink-0">
             {standaloneClient ? (
               <button
                 type="button"
@@ -125,17 +192,26 @@ export default function App() {
                 Open Full Workbench
               </button>
             ) : (
-              <button
-                type="button"
-                onClick={() => setActiveTab(activeTab === 'studio' ? 'agents' : 'studio')}
-                className="sub7-btn px-3 py-1 text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                {activeTab === 'studio' ? 'Get Host Code' : 'Remote Desktop'}
-              </button>
+              <>
+                <PWAInstallPrompt disabled={activeTab === 'admin'} />
+                <button
+                  type="button"
+                  onClick={() => navigateToTab(activeTab === 'account' ? 'studio' : 'account')}
+                  className="sub7-btn px-3 py-1 text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  {user
+                    ? `${user.displayName} · ${user.planTier.toUpperCase()}`
+                    : activeTab === 'account'
+                      ? 'Remote Desktop'
+                      : 'Sign In / Plans'}
+                </button>
+              </>
             )}
           </div>
         </div>
       </header>
+
+      <OfflineIndicator />
 
       <main
         className={`relative z-10 mx-auto w-full max-w-[1440px] flex-1 flex flex-col px-2.5 py-2.5 sm:px-4 md:py-3 ${
@@ -143,31 +219,54 @@ export default function App() {
         }`}
       >
         {activeTab === 'feasibility' && !standaloneClient && (
-          <FeasibilityView onNavigate={(tab) => setActiveTab(tab)} />
+          <FeasibilityView onNavigate={(tab) => navigateToTab(tab)} />
         )}
         {(activeTab === 'studio' || standaloneClient) && (
           <LiveStudioView
             initialRole={initial.role}
             initialSessionId={sessionId}
-            initialMode={initial.mode}
-            initialWsUrl={initial.wsUrl}
+            initialMode={connectionMode}
+            initialWsUrl={directWsUrl}
             isStandaloneClient={standaloneClient}
             onSessionIdChange={setSessionId}
-            onNavigateToAgents={() => {
-              setStandaloneClient(false);
-              setActiveTab('agents');
-            }}
+            onModeChange={setConnectionMode}
+            onDirectWsUrlChange={setDirectWsUrl}
+            onNavigateToFiles={() => navigateToTab('files')}
+            onNavigateToAgents={() => navigateToTab('agents')}
+            onNavigateToAccount={() => navigateToTab('account')}
+          />
+        )}
+        {activeTab === 'files' && !standaloneClient && (
+          <RemoteFilesView
+            initialSessionId={sessionId}
+            initialMode={connectionMode}
+            initialWsUrl={directWsUrl}
+            onSessionIdChange={setSessionId}
+            onModeChange={setConnectionMode}
+            onDirectWsUrlChange={setDirectWsUrl}
+            onNavigateToAgents={() => navigateToTab('agents')}
+            onNavigateToStudio={() => navigateToTab('studio')}
           />
         )}
         {activeTab === 'agents' && !standaloneClient && <HostAgentsView defaultSessionId={sessionId} />}
         {activeTab === 'pipeline' && !standaloneClient && <PipelineMathView />}
+        {activeTab === 'account' && !standaloneClient && (
+          <AccountBillingView
+            onNavigateToStudio={() => navigateToTab('studio')}
+            onNavigateToAgents={() => navigateToTab('agents')}
+            onSessionIdChange={setSessionId}
+          />
+        )}
+        {activeTab === 'admin' && !standaloneClient && (
+          <AdminMonitorView onNavigateToStudio={() => navigateToTab('studio')} />
+        )}
       </main>
 
       {/* Mobile Bottom Tab Bar (Sub7 Win32 wireframe dock) */}
       {!standaloneClient && (
         <nav
           aria-label="Mobile navigation"
-          className="md:hidden fixed bottom-0 left-0 right-0 z-40 grid grid-cols-4 border-t border-[#737dff] bg-black/95 backdrop-blur-sm"
+          className="md:hidden fixed bottom-0 left-0 right-0 z-40 grid grid-cols-6 border-t border-[#737dff] bg-black/95 backdrop-blur-sm"
         >
           {navItems.map((item) => {
             const Icon = item.icon;
@@ -176,7 +275,7 @@ export default function App() {
               <button
                 key={item.id}
                 type="button"
-                onClick={() => setActiveTab(item.id)}
+                onClick={() => navigateToTab(item.id)}
                 className={`flex min-h-[48px] flex-col items-center justify-center gap-0.5 border-r last:border-r-0 border-[#0284c7]/40 px-1 py-1 text-[11px] font-medium whitespace-nowrap transition-colors cursor-pointer ${
                   active
                     ? 'bg-[#06407a] text-white border-t-2 border-t-[#38bdf8]'
@@ -205,5 +304,13 @@ export default function App() {
         </div>
       </footer>
     </div>
+  );
+}
+
+export default function App() {
+  return (
+    <AuthProvider>
+      <AppShell />
+    </AuthProvider>
   );
 }

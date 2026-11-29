@@ -6,6 +6,21 @@ export const WEBCAM_PACKET_TYPE = 0x03;
 
 export type PeerRole = 'host' | 'viewer';
 export type HostSourceKind = 'browser-display' | 'nodejs-native' | 'sandbox';
+export type PlanTier = 'free' | 'pack' | 'pro';
+export type BillingItemId = 'pro_monthly' | 'pack_10h' | 'pack_40h';
+
+export interface SessionQuotaInfo {
+  planTier: PlanTier;
+  source: 'direct-lan' | 'cloud-relay';
+  sessionRemainingSec: number | null;
+  dailyRemainingSec: number | null;
+  packSecondsRemaining: number;
+  packBytesRemaining: number;
+  maxFps: number;
+  maxViewers: number;
+  lockedFeatures: string[];
+  bytesUsedThisSession: number;
+}
 
 export interface MonitorInfo {
   index: number;
@@ -252,6 +267,61 @@ export interface ClipboardMessage {
   from?: PeerRole;
 }
 
+export interface RemoteFileEntry {
+  name: string;
+  path: string;
+  kind: 'dir' | 'file' | 'symlink';
+  size: number;
+  mtimeMs: number;
+}
+
+export interface RemoteFileRoot {
+  label: string;
+  path: string;
+}
+
+export interface HostFilesListRequestMessage {
+  type: 'host:files-list-request';
+  path?: string;
+  viewerId?: string;
+}
+
+export interface HostFilesListMessage {
+  type: 'host:files-list';
+  currentPath: string;
+  parentPath: string | null;
+  roots: RemoteFileRoot[];
+  entries: RemoteFileEntry[];
+  totalCount: number;
+  truncated?: boolean;
+  platform: string;
+  error?: string;
+  viewerId?: string;
+  ts: number;
+}
+
+export interface HostFileDownloadRequestMessage {
+  type: 'host:file-download-request';
+  path: string;
+  requestId: string;
+  viewerId?: string;
+}
+
+export interface HostFileDownloadChunkMessage {
+  type: 'host:file-download';
+  requestId: string;
+  path: string;
+  fileName: string;
+  mimeType: string;
+  totalSize: number;
+  chunkIndex: number;
+  totalChunks: number;
+  dataBase64: string;
+  done: boolean;
+  error?: string;
+  viewerId?: string;
+}
+
 export interface PingMessage {
   type: 'ping';
   ts: number;
@@ -268,6 +338,8 @@ export interface JoinSessionMessage {
   sessionId: string;
   role: PeerRole;
   pin?: string;
+  authToken?: string;
+  hostKey?: string;
   hostLabel?: string;
   hostKind?: HostSourceKind;
   remoteControlCapable?: boolean;
@@ -304,6 +376,7 @@ export interface SessionJoinedMessage {
   audioOnly?: boolean;
   monitors?: MonitorInfo[];
   activeMonitorIndex?: number;
+  quota?: SessionQuotaInfo;
 }
 
 export interface SessionStateMessage {
@@ -321,6 +394,12 @@ export interface SessionStateMessage {
   activeMonitorIndex?: number;
   framesRelayed: number;
   bytesRelayed: number;
+  quota?: SessionQuotaInfo;
+}
+
+export interface SessionQuotaMessage {
+  type: 'session:quota';
+  quota: SessionQuotaInfo;
 }
 
 export interface RtcOfferMessage {
@@ -368,6 +447,10 @@ export type ClientToServerMessage =
   | HostProcessKillMessage
   | HostDevicesRequestMessage
   | HostDevicesMessage
+  | HostFilesListRequestMessage
+  | HostFilesListMessage
+  | HostFileDownloadRequestMessage
+  | HostFileDownloadChunkMessage
   | HostWebcamActionMessage
   | HostWebcamStateMessage
   | HostScheduleMessage
@@ -381,6 +464,7 @@ export type ClientToServerMessage =
 export type ServerToClientMessage =
   | SessionJoinedMessage
   | SessionStateMessage
+  | SessionQuotaMessage
   | SessionErrorMessage
   | PointerInputMessage
   | KeyInputMessage
@@ -397,6 +481,10 @@ export type ServerToClientMessage =
   | HostProcessKillMessage
   | HostDevicesRequestMessage
   | HostDevicesMessage
+  | HostFilesListRequestMessage
+  | HostFilesListMessage
+  | HostFileDownloadRequestMessage
+  | HostFileDownloadChunkMessage
   | HostWebcamActionMessage
   | HostWebcamStateMessage
   | HostScheduleMessage
@@ -491,3 +579,139 @@ export function decodeWebcamPacket(buffer: ArrayBuffer): DecodedFramePacket | nu
   const payload = new Uint8Array(buffer, FRAME_HEADER_BYTES);
   return { width, height, seq, payload };
 }
+
+export type AdminAuditCategory = 'relay' | 'auth' | 'billing' | 'admin' | 'system';
+
+export interface AdminAuditEvent {
+  id: string;
+  ts: number;
+  category: AdminAuditCategory;
+  action: string;
+  detail: string;
+}
+
+export interface TelemetrySample {
+  ts: number;
+  cpuPercent: number;
+  memPercent: number;
+  processRssMb: number;
+  heapUsedMb: number;
+  eventLoopLagMs: number;
+  activeRooms: number;
+  activeViewers: number;
+  directClients: number;
+  relayBytesPerSec: number;
+  relayFramesPerSec: number;
+}
+
+export interface AdminSessionSnapshot {
+  sessionId: string;
+  hostConnected: boolean;
+  hostLabel: string;
+  hostKind: HostSourceKind;
+  tier: PlanTier;
+  viewerCount: number;
+  maxViewers: number;
+  maxFps: number;
+  hasPin: boolean;
+  framesRelayed: number;
+  bytesRelayed: number;
+  inputEventsRelayed: number;
+  width: number;
+  height: number;
+  sessionSecondsUsed: number;
+  sessionLimitSec: number | null;
+  dailyRemainingSec: number | null;
+  packSecondsRemaining: number;
+  createdAt: number;
+}
+
+export interface AdminUserSummary {
+  id: string;
+  email: string;
+  emailVerified: boolean;
+  displayName: string;
+  planTier: PlanTier;
+  proActive: boolean;
+  proExpiresAt: number | null;
+  packSecondsRemaining: number;
+  packBytesRemaining: number;
+  dailySecondsUsed: number;
+  dailyLimitSec: number;
+  monthlyBytesUsed: number;
+  ordersCount: number;
+  totalSpentCents: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface AdminOrderSummary {
+  orderId: string;
+  userId: string;
+  userEmail: string;
+  itemId: BillingItemId;
+  amountCents: number;
+  currency: string;
+  provider: 'stripe' | 'sandbox';
+  status: 'paid' | 'refunded';
+  createdAt: number;
+}
+
+export type AdminUserAction =
+  | 'grant_pro'
+  | 'revoke_pro'
+  | 'add_pack_10h'
+  | 'reset_daily'
+  | 'rotate_host_key'
+  | 'revoke_sessions';
+
+export interface AdminOverviewSnapshot {
+  ts: number;
+  server: {
+    uptimeSec: number;
+    nodeVersion: string;
+    platform: string;
+    hostname: string;
+    cpuCores: number;
+    cpuModel: string;
+    cpuPercent: number;
+    loadAvg1m: number;
+    memTotalMb: number;
+    memUsedMb: number;
+    memPercent: number;
+    processRssMb: number;
+    heapUsedMb: number;
+    eventLoopLagMs: number;
+    storageBackend: 'mongodb' | 'standalone-file';
+    dbName: string;
+    stripeConfigured: boolean;
+    turnConfigured: boolean;
+    mailtrapConfigured: boolean;
+    mailtrapMode: 'live' | 'sandbox' | 'disabled';
+    envPasscodeActive: boolean;
+  };
+  relay: {
+    activeRooms: number;
+    totalRelayViewers: number;
+    directClients: number;
+    directAudioEnabled: boolean;
+    totalBytesRelayed: number;
+    totalFramesRelayed: number;
+    totalInputEventsRelayed: number;
+    sessions: AdminSessionSnapshot[];
+  };
+  accounts: {
+    totalUsers: number;
+    proUsers: number;
+    packUsers: number;
+    freeUsers: number;
+    totalOrders: number;
+    totalRevenueCents: number;
+    totalMonthlyBytesUsed: number;
+    users: AdminUserSummary[];
+    recentOrders: AdminOrderSummary[];
+  };
+  telemetry: TelemetrySample[];
+  auditLog: AdminAuditEvent[];
+}
+

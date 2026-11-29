@@ -9,6 +9,7 @@ import {
   Clock,
   Copy,
   Cpu,
+  CreditCard,
   Crosshair,
   Disc,
   Download,
@@ -17,6 +18,7 @@ import {
   EyeOff,
   FileText,
   Flame,
+  FolderOpen,
   Globe,
   HardDrive,
   Keyboard,
@@ -74,9 +76,11 @@ import {
   type RemoteProcessInfo,
   type ScheduledMachineAction,
   type ServerToClientMessage,
+  type SessionQuotaInfo,
   type SessionSummary,
   type WinApiCommandId,
 } from '../types/protocol.ts';
+import { useAuth } from '../context/AuthContext.tsx';
 
 export type ConnectionMode = 'nat-relay' | 'direct-node';
 type StudioModuleId =
@@ -108,7 +112,11 @@ interface LiveStudioViewProps {
   initialWsUrl?: string;
   isStandaloneClient?: boolean;
   onSessionIdChange: (id: string) => void;
+  onModeChange?: (mode: ConnectionMode) => void;
+  onDirectWsUrlChange?: (url: string) => void;
+  onNavigateToFiles?: () => void;
   onNavigateToAgents?: () => void;
+  onNavigateToAccount?: () => void;
 }
 
 export function LiveStudioView({
@@ -117,8 +125,13 @@ export function LiveStudioView({
   initialWsUrl,
   isStandaloneClient = false,
   onSessionIdChange,
+  onModeChange,
+  onDirectWsUrlChange,
+  onNavigateToFiles,
   onNavigateToAgents,
+  onNavigateToAccount,
 }: LiveStudioViewProps) {
+  const { token, user, saveSessionName } = useAuth();
   const defaultRelayWsUrl = useMemo(() => {
     if (typeof window === 'undefined') return 'ws://localhost:3000/ws';
     const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -137,6 +150,12 @@ export function LiveStudioView({
   const [pin, setPin] = useState('');
   const [wsState, setWsState] = useState<'disconnected' | 'connecting' | 'connected'>('disconnected');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [sessionSavedNotice, setSessionSavedNotice] = useState<string | null>(null);
+  const sessionNoticeTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    setSessionId(initialSessionId);
+  }, [initialSessionId]);
 
   // Room discovery for NAT Relay mode
   const [activeSessions, setActiveSessions] = useState<SessionSummary[]>([]);
@@ -179,6 +198,7 @@ export function LiveStudioView({
   const [kbpsActual, setKbpsActual] = useState(0);
   const [frameResolution, setFrameResolution] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
   const [totalFrames, setTotalFrames] = useState(0);
+  const [sessionQuota, setSessionQuota] = useState<SessionQuotaInfo | null>(null);
 
   // All sidebar tabs/modules start initially minimized so many tools can stay organized
   const [openPanels, setOpenPanels] = useState<Record<StudioModuleId, boolean>>({
@@ -301,6 +321,7 @@ export function LiveStudioView({
       sessionId: sessionId.trim() || 'desk-main',
       pin: pin.trim(),
       fps: 24,
+      hostKey: user?.hostKey,
     });
     const blob = new Blob([code], { type: 'text/javascript;charset=utf-8' });
     const url = URL.createObjectURL(blob);
@@ -311,7 +332,7 @@ export function LiveStudioView({
     a.click();
     a.remove();
     URL.revokeObjectURL(url);
-  }, [defaultRelayWsUrl, natAgentTemplate, pin, sessionId]);
+  }, [defaultRelayWsUrl, natAgentTemplate, pin, sessionId, user?.hostKey]);
 
   const handleDownloadAudioAgent = useCallback(() => {
     const code = audioAgentTemplate.generateCode({
@@ -320,6 +341,7 @@ export function LiveStudioView({
       sessionId: sessionId.trim() || 'desk-main',
       pin: pin.trim(),
       fps: 24,
+      hostKey: user?.hostKey,
     });
     const blob = new Blob([code], { type: 'text/javascript;charset=utf-8' });
     const url = URL.createObjectURL(blob);
@@ -330,7 +352,7 @@ export function LiveStudioView({
     a.click();
     a.remove();
     URL.revokeObjectURL(url);
-  }, [audioAgentTemplate, defaultRelayWsUrl, pin, sessionId]);
+  }, [audioAgentTemplate, defaultRelayWsUrl, pin, sessionId, user?.hostKey]);
 
   const handleCopyNatCmd = useCallback(async () => {
     try {
@@ -482,13 +504,28 @@ export function LiveStudioView({
     }
   }, [sessionId, stopRecording]);
 
+  const isCloudFreeLocked = useCallback(
+    (feature: string) =>
+      Boolean(
+        sessionQuota &&
+          sessionQuota.source === 'cloud-relay' &&
+          sessionQuota.planTier === 'free' &&
+          sessionQuota.lockedFeatures.includes(feature),
+      ),
+    [sessionQuota],
+  );
+
   const toggleRecording = useCallback(() => {
     if (isRecording) {
       stopRecording();
     } else {
+      if (isCloudFreeLocked('recording')) {
+        setErrorMsg('Screen Recording on Cloud Relay requires Pro Monthly or a Top-Up Pack (always free in Direct LAN).');
+        return;
+      }
       startRecording();
     }
-  }, [isRecording, startRecording, stopRecording]);
+  }, [isCloudFreeLocked, isRecording, startRecording, stopRecording]);
 
   const formatDuration = (sec: number) => {
     const mins = Math.floor(sec / 60);
@@ -685,6 +722,7 @@ export function LiveStudioView({
     setWebcamFrames(0);
     setWebcamResolution({ w: 0, h: 0 });
     setScheduleState(null);
+    setSessionQuota(null);
     setCursorHidden(false);
     setChromaticActive(false);
     setFpsActual(0);
@@ -693,6 +731,9 @@ export function LiveStudioView({
 
   useEffect(() => {
     return () => {
+      if (sessionNoticeTimerRef.current !== null) {
+        window.clearTimeout(sessionNoticeTimerRef.current);
+      }
       disconnectWs();
     };
   }, [disconnectWs]);
@@ -827,6 +868,36 @@ export function LiveStudioView({
       setFrameResolution({ w: 0, h: 0 });
       setWsState('connecting');
 
+      let resolvedRelaySession = '';
+      if (targetMode === 'nat-relay') {
+        resolvedRelaySession =
+          targetUrlOrSession.trim().toLowerCase().replace(/[^a-z0-9-_]/g, '') ||
+          user?.defaultSessionId ||
+          'desk-main';
+        setSessionId(resolvedRelaySession);
+        onSessionIdChange(resolvedRelaySession);
+
+        if (
+          token &&
+          user &&
+          resolvedRelaySession.length >= 2 &&
+          resolvedRelaySession !== user.defaultSessionId
+        ) {
+          const ownerName = user.displayName;
+          void saveSessionName(resolvedRelaySession).then((res) => {
+            if (res.ok && res.sessionId) {
+              setSessionSavedNotice(`Saved session "${res.sessionId}" for ${ownerName}`);
+              if (sessionNoticeTimerRef.current !== null) {
+                window.clearTimeout(sessionNoticeTimerRef.current);
+              }
+              sessionNoticeTimerRef.current = window.setTimeout(() => {
+                setSessionSavedNotice(null);
+              }, 3500);
+            }
+          });
+        }
+      }
+
       const url = targetMode === 'direct-node' ? targetUrlOrSession.trim() : defaultRelayWsUrl;
       let ws: WebSocket;
       try {
@@ -843,16 +914,13 @@ export function LiveStudioView({
       ws.onopen = () => {
         setWsState('connected');
         if (targetMode === 'nat-relay') {
-          const cleanSession =
-            targetUrlOrSession.trim().toLowerCase().replace(/[^a-z0-9-_]/g, '') || 'desk-main';
-          setSessionId(cleanSession);
-          onSessionIdChange(cleanSession);
           ws.send(
             JSON.stringify({
               type: 'session:join',
-              sessionId: cleanSession,
+              sessionId: resolvedRelaySession,
               role: 'viewer',
               pin: pin.trim(),
+              authToken: token || undefined,
             }),
           );
         }
@@ -1016,6 +1084,7 @@ export function LiveStudioView({
           setAudioOnlyHost(Boolean(msg.audioOnly));
           if (Array.isArray(msg.monitors)) setMonitors(msg.monitors);
           if (typeof msg.activeMonitorIndex === 'number') setActiveMonitorIndex(msg.activeMonitorIndex);
+          if (msg.quota) setSessionQuota(msg.quota);
         } else if (msg.type === 'session:state') {
           setHostConnected(msg.hostConnected);
           setHostLabel(msg.hostLabel);
@@ -1025,6 +1094,9 @@ export function LiveStudioView({
           setAudioOnlyHost(Boolean(msg.audioOnly));
           if (Array.isArray(msg.monitors)) setMonitors(msg.monitors);
           if (typeof msg.activeMonitorIndex === 'number') setActiveMonitorIndex(msg.activeMonitorIndex);
+          if (msg.quota) setSessionQuota(msg.quota);
+        } else if (msg.type === 'session:quota') {
+          setSessionQuota(msg.quota);
         } else if (msg.type === 'audio:state') {
           const aState = msg as AudioStateMessage;
           setAudioCapable(true);
@@ -1083,7 +1155,7 @@ export function LiveStudioView({
         );
       };
     },
-    [defaultRelayWsUrl, disconnectWs, onSessionIdChange, pin, sendPing, updateThroughputStats],
+    [defaultRelayWsUrl, disconnectWs, onSessionIdChange, pin, saveSessionName, sendPing, token, updateThroughputStats, user],
   );
 
   // Auto-connect to the selected real remote desktop session/host on mount
@@ -1171,6 +1243,10 @@ export function LiveStudioView({
   }, [autoClickButton, autoClickTarget]);
 
   const startAutoClicker = useCallback(() => {
+    if (isCloudFreeLocked('autoclicker')) {
+      setErrorMsg('Auto Clicker on Cloud Relay requires Pro Monthly or a Top-Up Pack (always free in Direct LAN).');
+      return;
+    }
     const ws = wsRef.current;
     if (!ws || ws.readyState !== WebSocket.OPEN || !hostConnected) {
       setErrorMsg('Connect to a live host PC before starting Auto Clicker.');
@@ -1197,7 +1273,7 @@ export function LiveStudioView({
         }
       }, 250);
     }
-  }, [autoClickDurationSec, autoClickIntervalMs, fireAutoClickOnce, hostConnected, stopAutoClicker]);
+  }, [autoClickDurationSec, autoClickIntervalMs, fireAutoClickOnce, hostConnected, isCloudFreeLocked, stopAutoClicker]);
 
   const filteredProcesses = useMemo(() => {
     const q = processFilter.trim().toLowerCase();
@@ -1438,6 +1514,7 @@ export function LiveStudioView({
               type="button"
               onClick={() => {
                 setMode('nat-relay');
+                onModeChange?.('nat-relay');
                 connectViewer('nat-relay', sessionId);
               }}
               className={`min-h-[36px] sm:min-h-0 px-2.5 py-1 text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer ${
@@ -1453,6 +1530,7 @@ export function LiveStudioView({
               type="button"
               onClick={() => {
                 setMode('direct-node');
+                onModeChange?.('direct-node');
                 disconnectWs();
               }}
               className={`min-h-[36px] sm:min-h-0 px-2.5 py-1 text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer ${
@@ -1479,7 +1557,13 @@ export function LiveStudioView({
                   setSessionId(e.target.value);
                   onSessionIdChange(e.target.value);
                 }}
-                className="sub7-well min-w-0 flex-1 sm:flex-none sm:w-28 min-h-[36px] sm:min-h-0 px-2.5 py-1 font-mono text-xs text-white focus:border-[#737dff] focus:outline-none"
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    connectViewer('nat-relay', sessionId);
+                  }
+                }}
+                className="sub7-well min-w-0 flex-1 sm:flex-none sm:w-36 min-h-[36px] sm:min-h-0 px-2.5 py-1 font-mono text-xs text-white focus:border-[#737dff] focus:outline-none"
               />
               <label htmlFor="relay-pin" className="text-xs text-zinc-300 shrink-0">
                 PIN:
@@ -1490,6 +1574,12 @@ export function LiveStudioView({
                 value={pin}
                 placeholder="Optional"
                 onChange={(e) => setPin(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    connectViewer('nat-relay', sessionId);
+                  }
+                }}
                 className="sub7-well w-20 sm:w-24 min-h-[36px] sm:min-h-0 px-2.5 py-1 font-mono text-xs text-white focus:border-[#737dff] focus:outline-none"
               />
             </div>
@@ -1502,7 +1592,10 @@ export function LiveStudioView({
                 id="direct-ws-url"
                 type="text"
                 value={directWsUrl}
-                onChange={(e) => setDirectWsUrl(e.target.value)}
+                onChange={(e) => {
+                  setDirectWsUrl(e.target.value);
+                  onDirectWsUrlChange?.(e.target.value);
+                }}
                 placeholder="ws://192.168.1.50:8080/ws"
                 className="sub7-well min-w-0 flex-1 sm:flex-none sm:w-72 min-h-[36px] sm:min-h-0 px-2.5 py-1 font-mono text-xs text-white focus:border-[#737dff] focus:outline-none"
               />
@@ -1556,6 +1649,17 @@ export function LiveStudioView({
             <span className="hidden sm:inline">{kbpsActual} KB/s</span>
           </div>
 
+          {!isStandaloneClient && onNavigateToFiles && (
+            <button
+              type="button"
+              onClick={onNavigateToFiles}
+              className="hidden sm:inline-flex sub7-btn items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <FolderOpen className="h-3.5 w-3.5 text-[#38bdf8]" />
+              <span>Files</span>
+            </button>
+          )}
+
           {!isStandaloneClient && (
             <a
               href={clientTabUrl}
@@ -1590,9 +1694,68 @@ export function LiveStudioView({
         </div>
       </div>
 
+      {(mode === 'direct-node' || sessionQuota) && (
+        <div className="sub7-panel flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 font-mono text-[11px]">
+          <div className="flex flex-wrap items-center gap-2 text-zinc-200">
+            <CreditCard className="h-3.5 w-3.5 text-[#38bdf8] shrink-0" />
+            {mode === 'direct-node' || sessionQuota?.source === 'direct-lan' ? (
+              <span className="text-[#7dd3fc]">
+                DIRECT LAN · Free &amp; Unlimited (zero relay bandwidth cost)
+              </span>
+            ) : sessionQuota?.planTier === 'pro' ? (
+              <span className="text-[#7dd3fc]">
+                PRO MONTHLY · Unlimited relay · up to {sessionQuota.maxFps} FPS · All modules unlocked
+              </span>
+            ) : sessionQuota?.planTier === 'pack' ? (
+              <span className="text-[#7dd3fc] tabular-nums">
+                TOP-UP PACK · {(sessionQuota.packSecondsRemaining / 3600).toFixed(2)}h ·{' '}
+                {(sessionQuota.packBytesRemaining / (1024 * 1024 * 1024)).toFixed(2)} GB left
+              </span>
+            ) : sessionQuota ? (
+              <span className="text-zinc-200 tabular-nums">
+                <strong className="text-amber-300">FREE CLOUD RELAY</strong> ·{' '}
+                {sessionQuota.sessionRemainingSec !== null
+                  ? `${formatDuration(sessionQuota.sessionRemainingSec)} session left`
+                  : '15m limit'}{' '}
+                ·{' '}
+                {sessionQuota.dailyRemainingSec !== null
+                  ? `${formatDuration(sessionQuota.dailyRemainingSec)} daily left`
+                  : '30m daily'}{' '}
+                · {sessionQuota.maxFps} FPS cap
+              </span>
+            ) : null}
+          </div>
+
+          {onNavigateToAccount && (!sessionQuota || sessionQuota.planTier === 'free') && mode === 'nat-relay' && (
+            <button
+              type="button"
+              onClick={onNavigateToAccount}
+              className="sub7-btn px-2.5 py-0.5 text-[11px] font-sans font-semibold text-[#7dd3fc] hover:text-white whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              Upgrade / Top-Up Pack
+            </button>
+          )}
+        </div>
+      )}
+
+      {sessionSavedNotice && (
+        <div className="sub7-panel border-[#38bdf8] bg-black px-3 py-1.5 font-mono text-xs text-[#7dd3fc]">
+          {sessionSavedNotice}
+        </div>
+      )}
+
       {errorMsg && (
-        <div className="sub7-panel border-amber-400 bg-black px-3 py-2 text-xs text-amber-200">
-          {errorMsg}
+        <div className="sub7-panel border-amber-400 bg-black px-3 py-2 text-xs text-amber-200 flex flex-wrap items-center justify-between gap-2">
+          <span>{errorMsg}</span>
+          {onNavigateToAccount && (
+            <button
+              type="button"
+              onClick={onNavigateToAccount}
+              className="sub7-btn px-2.5 py-1 text-[11px] font-semibold text-[#7dd3fc] whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              Open Account &amp; Plans
+            </button>
+          )}
         </div>
       )}
 
@@ -1999,7 +2162,9 @@ export function LiveStudioView({
                                 type="button"
                                 onClick={() => {
                                   setMode('direct-node');
+                                  onModeChange?.('direct-node');
                                   setDirectWsUrl(defaultLoopbackWsUrl);
+                                  onDirectWsUrlChange?.(defaultLoopbackWsUrl);
                                   connectViewer('direct-node', defaultLoopbackWsUrl);
                                 }}
                                 className="text-[11px] text-[#7dd3fc] hover:text-white underline cursor-pointer"
@@ -2058,7 +2223,9 @@ export function LiveStudioView({
                   <h2 className="text-sm font-semibold text-white truncate">Funny</h2>
                 </div>
                 <div className="flex items-center gap-2 shrink-0">
-                  <span className="font-mono text-[11px] text-[#7dd3fc]">CD · Rotate · FX</span>
+                  <span className="font-mono text-[11px] text-[#7dd3fc]">
+                    {isCloudFreeLocked('funny') ? 'PRO · ' : ''}CD · Rotate · FX
+                  </span>
                   {openPanels.funny ? <Minus className="h-3.5 w-3.5 text-white" /> : <Plus className="h-3.5 w-3.5 text-white" />}
                 </div>
               </div>
@@ -2203,7 +2370,9 @@ export function LiveStudioView({
                   <h2 className="text-sm font-semibold text-white truncate">Pranks</h2>
                 </div>
                 <div className="flex items-center gap-2 shrink-0">
-                  <span className="font-mono text-[11px] text-[#7dd3fc]">hello.txt · Sound · BSOD</span>
+                  <span className="font-mono text-[11px] text-[#7dd3fc]">
+                    {isCloudFreeLocked('pranks') ? 'PRO · ' : ''}hello.txt · Sound · BSOD
+                  </span>
                   {openPanels.pranks ? <Minus className="h-3.5 w-3.5 text-white" /> : <Plus className="h-3.5 w-3.5 text-white" />}
                 </div>
               </div>
@@ -2441,6 +2610,7 @@ export function LiveStudioView({
                 </div>
                 <div className="flex items-center gap-2 shrink-0">
                   <span className={`font-mono text-[11px] tabular-nums ${scheduleState?.active ? 'text-amber-300 font-semibold' : 'text-[#7dd3fc]'}`}>
+                    {isCloudFreeLocked('timers') ? 'PRO · ' : ''}
                     {scheduleState?.active
                       ? `${formatDuration(scheduleState.remainingSec)}`
                       : `${scheduleValue}${scheduleUnit === 'min' ? 'm' : 's'}`}
@@ -2734,6 +2904,7 @@ export function LiveStudioView({
                 </div>
                 <div className="flex items-center gap-1.5 shrink-0">
                   <span className={`font-mono text-[11px] tabular-nums ${webcamState?.streaming ? 'text-rose-300 font-semibold' : 'text-[#7dd3fc]'}`}>
+                    {isCloudFreeLocked('webcam') ? 'PRO · ' : ''}
                     {webcamState?.streaming ? 'CAM LIVE' : devices.length > 0 ? `${devices.length} dev` : 'Webcam · USB'}
                   </span>
                   {openPanels.devices && (
@@ -2952,6 +3123,7 @@ export function LiveStudioView({
                 </div>
                 <div className="flex items-center gap-2 shrink-0">
                   <span className={`font-mono text-[11px] tabular-nums ${autoClickRunning ? 'text-[#38bdf8] font-semibold' : 'text-[#7dd3fc]'}`}>
+                    {isCloudFreeLocked('autoclicker') ? 'PRO · ' : ''}
                     {autoClickRunning ? `ON · ${autoClickCount}` : `${autoClickIntervalMs}ms`}
                   </span>
                   {openPanels.autoclicker ? <Minus className="h-3.5 w-3.5 text-white" /> : <Plus className="h-3.5 w-3.5 text-white" />}
@@ -3122,6 +3294,7 @@ export function LiveStudioView({
                           : 'text-zinc-300'
                     }`}
                   >
+                    {isCloudFreeLocked('audio') ? 'PRO · ' : ''}
                     {audioEnabled ? (hostAudioStreaming ? 'PLAYING' : 'LISTENING') : 'MUTED'}
                   </span>
                   {openPanels.audio ? <Minus className="h-3.5 w-3.5 text-white" /> : <Plus className="h-3.5 w-3.5 text-white" />}

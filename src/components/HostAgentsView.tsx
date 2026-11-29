@@ -1,12 +1,14 @@
-import { useMemo, useState } from 'react';
-import { Check, Copy, Download, Server, Terminal } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import { Check, Copy, Download, KeyRound, Server, Terminal } from 'lucide-react';
 import { AGENT_TEMPLATES, type AgentStackId } from '../data/architectures.ts';
+import { useAuth } from '../context/AuthContext.tsx';
 
 interface HostAgentsViewProps {
   defaultSessionId: string;
 }
 
 export function HostAgentsView({ defaultSessionId }: HostAgentsViewProps) {
+  const { user } = useAuth();
   const [selectedStack, setSelectedStack] = useState<AgentStackId>('direct-screenshots-koffi');
   const [port, setPort] = useState(8080);
   const [sessionId, setSessionId] = useState(defaultSessionId);
@@ -14,6 +16,10 @@ export function HostAgentsView({ defaultSessionId }: HostAgentsViewProps) {
   const [fps, setFps] = useState(20);
   const [copiedKey, setCopiedKey] = useState<'install' | 'code' | null>(null);
   const [mobilePane, setMobilePane] = useState<'code' | 'setup'>('code');
+
+  useEffect(() => {
+    setSessionId(defaultSessionId);
+  }, [defaultSessionId]);
 
   const defaultWsUrl = useMemo(() => {
     if (typeof window === 'undefined') return 'ws://localhost:3000/ws';
@@ -35,8 +41,9 @@ export function HostAgentsView({ defaultSessionId }: HostAgentsViewProps) {
         sessionId: sessionId.trim() || 'desk-main',
         pin: pin.trim(),
         fps,
+        hostKey: user?.hostKey,
       }),
-    [template, port, wsUrl, defaultWsUrl, sessionId, pin, fps],
+    [template, port, wsUrl, defaultWsUrl, sessionId, pin, fps, user?.hostKey],
   );
 
   async function handleCopy(kind: 'install' | 'code', text: string) {
@@ -212,6 +219,19 @@ export function HostAgentsView({ defaultSessionId }: HostAgentsViewProps) {
             />
           </div>
         </div>
+        {(isNatRelay || isAudioOnly) && (
+          <div className="sm:col-span-2 lg:col-span-4 border-t border-[#0284c7]/40 pt-2 flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono">
+            <span className="inline-flex items-center gap-1.5 text-zinc-300">
+              <KeyRound className="h-3.5 w-3.5 text-[#38bdf8]" />
+              <span>
+                {user
+                  ? `Host Key & Session (${user.defaultSessionId}) ready · ${user.planTier.toUpperCase()}`
+                  : 'Free Cloud Relay (15m/session). Sign in under Account & Plans for your personal session & plan.'}
+              </span>
+            </span>
+            <span className="text-[#7dd3fc]">Direct LAN hosts above are always free &amp; unlimited</span>
+          </div>
+        )}
       </div>
 
       {/* Mobile Pane Switcher: Code vs Install & Run */}

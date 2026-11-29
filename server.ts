@@ -1,4 +1,5 @@
-import express from 'express';
+import 'dotenv/config';
+import express, { type NextFunction, type Request, type Response } from 'express';
 import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -8,19 +9,45 @@ import { execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer, WebSocket } from 'ws';
 import type { RawData } from 'ws';
+import Stripe from 'stripe';
+import { monitorEventLoopDelay } from 'node:perf_hooks';
 import type {
+  AdminAuditCategory,
+  AdminAuditEvent,
+  AdminOverviewSnapshot,
+  AdminSessionSnapshot,
+  AdminUserAction,
+  BillingItemId,
   ClientToServerMessage,
   HostSourceKind,
   MonitorInfo,
   PeerRole,
+  PlanTier,
   RemoteDeviceInfo,
+  RemoteFileEntry,
+  RemoteFileRoot,
   RemoteProcessInfo,
   ScheduledMachineAction,
   ServerToClientMessage,
+  SessionQuotaInfo,
   SessionSummary,
+  TelemetrySample,
 } from './src/types/protocol.ts';
-import { AUDIO_PACKET_TYPE, FRAME_HEADER_BYTES, FRAME_PACKET_TYPE } from './src/types/protocol.ts';
+import {
+  AUDIO_PACKET_TYPE,
+  FRAME_HEADER_BYTES,
+  FRAME_PACKET_TYPE,
+  WEBCAM_PACKET_TYPE,
+} from './src/types/protocol.ts';
 import { NodeHostEngine } from './src/server/nodeHostEngine.ts';
+import {
+  BILLING_CATALOG,
+  FREE_LOCKED_FEATURES,
+  StandaloneAccountStore,
+  getRelayPlanConfig,
+  type StoredUserDoc,
+} from './src/server/accountStore.ts';
+import { getMailtrapConfig, sendVerificationCodeEmail } from './src/server/mailtrap.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -30,12 +57,15 @@ interface ClientSocketMeta {
   ws: WebSocket;
   sessionId: string | null;
   role: PeerRole | null;
+  userId: string | null;
+  ipKey: string;
 }
 
 interface RoomState {
   sessionId: string;
   pin: string;
   host: ClientSocketMeta | null;
+  hostUserId: string | null;
   hostLabel: string;
   hostKind: HostSourceKind;
   remoteControlCapable: boolean;
@@ -51,14 +81,91 @@ interface RoomState {
   width: number;
   height: number;
   createdAt: number;
+  // Plan & Relay metering
+  ownerUserId: string | null;
+  anonIpKey: string;
+  tier: PlanTier;
+  lockedFeatures: string[];
+  maxFps: number;
+  maxViewers: number;
+  sessionSecondsUsed: number;
+  sessionLimitSec: number | null;
+  dailyRemainingBaseSec: number | null;
+  packSecondsBase: number;
+  packBytesBase: number;
+  pendingUsageSec: number;
+  pendingUsageBytes: number;
+  lastVideoFrameSentAt: number;
+  tickCounter: number;
 }
 
 const rooms = new Map<string, RoomState>();
+const anonIpDailyMap = new Map<string, { day: string; secondsUsed: number }>();
+
+function getAnonDailyRemaining(ipKey: string): number {
+  const cfg = getRelayPlanConfig();
+  const today = new Date().toISOString().slice(0, 10);
+  const existing = anonIpDailyMap.get(ipKey);
+  if (!existing || existing.day !== today) {
+    anonIpDailyMap.set(ipKey, { day: today, secondsUsed: 0 });
+    return cfg.freeDailyLimitSec;
+  }
+  return Math.max(0, cfg.freeDailyLimitSec - existing.secondsUsed);
+}
+
+function addAnonDailyUsage(ipKey: string, deltaSec: number): void {
+  if (deltaSec <= 0) return;
+  const today = new Date().toISOString().slice(0, 10);
+  const existing = anonIpDailyMap.get(ipKey);
+  if (!existing || existing.day !== today) {
+    anonIpDailyMap.set(ipKey, { day: today, secondsUsed: deltaSec });
+  } else {
+    existing.secondsUsed += deltaSec;
+  }
+}
+
+function getClientIp(req: http.IncomingMessage): string {
+  const xff = req.headers['x-forwarded-for'];
+  if (typeof xff === 'string' && xff.trim()) {
+    return xff.split(',')[0].trim();
+  }
+  return req.socket.remoteAddress || 'unknown';
+}
 
 function sendJson(ws: WebSocket, payload: ServerToClientMessage): void {
   if (ws.readyState === WebSocket.OPEN) {
     ws.send(JSON.stringify(payload));
   }
+}
+
+function buildRoomQuota(room: RoomState): SessionQuotaInfo {
+  const sessionRemainingSec =
+    room.sessionLimitSec === null ? null : Math.max(0, room.sessionLimitSec - room.sessionSecondsUsed);
+  const dailyRemainingSec =
+    room.tier === 'free' && room.dailyRemainingBaseSec !== null
+      ? Math.max(0, room.dailyRemainingBaseSec - room.pendingUsageSec)
+      : room.dailyRemainingBaseSec;
+  const packSecondsRemaining =
+    room.tier === 'pack'
+      ? Math.max(0, room.packSecondsBase - room.pendingUsageSec)
+      : room.packSecondsBase;
+  const packBytesRemaining =
+    room.tier === 'pack'
+      ? Math.max(0, room.packBytesBase - room.pendingUsageBytes)
+      : room.packBytesBase;
+
+  return {
+    planTier: room.tier,
+    source: 'cloud-relay',
+    sessionRemainingSec,
+    dailyRemainingSec,
+    packSecondsRemaining,
+    packBytesRemaining,
+    maxFps: room.maxFps,
+    maxViewers: room.maxViewers,
+    lockedFeatures: [...room.lockedFeatures],
+    bytesUsedThisSession: room.bytesRelayed,
+  };
 }
 
 function broadcastRoomState(room: RoomState): void {
@@ -77,6 +184,7 @@ function broadcastRoomState(room: RoomState): void {
     activeMonitorIndex: room.activeMonitorIndex,
     framesRelayed: room.framesRelayed,
     bytesRelayed: room.bytesRelayed,
+    quota: buildRoomQuota(room),
   };
   if (room.host) {
     sendJson(room.host.ws, stateMsg);
@@ -86,28 +194,14 @@ function broadcastRoomState(room: RoomState): void {
   }
 }
 
-function detachClient(meta: ClientSocketMeta): void {
-  if (!meta.sessionId) return;
-  const room = rooms.get(meta.sessionId);
-  if (!room) {
-    meta.sessionId = null;
-    meta.role = null;
-    return;
-  }
-
-  if (meta.role === 'host' && room.host?.id === meta.id) {
-    room.host = null;
-  } else if (meta.role === 'viewer') {
-    room.viewers.delete(meta.id);
-  }
-
-  meta.sessionId = null;
-  meta.role = null;
-
-  if (!room.host && room.viewers.size === 0) {
-    rooms.delete(room.sessionId);
-  } else {
-    broadcastRoomState(room);
+function broadcastRoomQuota(room: RoomState): void {
+  const quotaMsg: ServerToClientMessage = {
+    type: 'session:quota',
+    quota: buildRoomQuota(room),
+  };
+  if (room.host) sendJson(room.host.ws, quotaMsg);
+  for (const viewer of room.viewers.values()) {
+    sendJson(viewer.ws, quotaMsg);
   }
 }
 
@@ -170,15 +264,733 @@ function createOsStatsSampler() {
   };
 }
 
+function createDirectSandboxFileSystem(publicDir: string) {
+  const sandboxRoot = path.resolve(os.tmpdir(), 'sub-remote-files-sandbox');
+  const MAX_DOWNLOAD_BYTES = 25 * 1024 * 1024;
+  const CHUNK_BYTES = 192 * 1024;
+
+  try {
+    fs.mkdirSync(sandboxRoot, { recursive: true });
+    for (const dir of ['Desktop', 'Documents', 'Downloads', 'Pictures', 'Logs']) {
+      fs.mkdirSync(path.join(sandboxRoot, dir), { recursive: true });
+    }
+    const ensureFile = (relPath: string, content: string) => {
+      const target = path.join(sandboxRoot, relPath);
+      if (!fs.existsSync(target)) {
+        fs.writeFileSync(target, content, 'utf8');
+      }
+    };
+    ensureFile(
+      'Desktop/welcome.txt',
+      'sub Remote File System (Loopback Sandbox)\nConnect a real PC with agent-nat.mjs or desktop-host.mjs to browse its local drives.\n',
+    );
+    ensureFile(
+      'Documents/protocol-notes.md',
+      '# sub Binary & Control Protocol\n\n- 0x01: JPEG Video Frame\n- 0x02: 48 kHz Stereo PCM Audio\n- 0x03: MJPEG Webcam Stream\n- host:files-list / host:file-download: Chunked remote file navigation & download\n',
+    );
+    ensureFile(
+      'Documents/session-checklist.txt',
+      '1. Start desktop-host.mjs on LAN or agent-nat.mjs across NAT.\n2. Open Remote Desktop or Files tab.\n3. Navigate folders and click Download to fetch files.\n',
+    );
+    ensureFile(
+      'Downloads/relay-profile.json',
+      JSON.stringify(
+        {
+          app: 'sub',
+          version: '1.0.0',
+          transport: 'websocket-chunked',
+          chunkBytes: CHUNK_BYTES,
+          maxDownloadMb: 50,
+        },
+        null,
+        2,
+      ) + '\n',
+    );
+    ensureFile(
+      'Logs/relay-sample.log',
+      `[${new Date().toISOString()}] loopback direct-node file sandbox initialized\n`,
+    );
+    const iconSrc = path.join(publicDir, 'sub-icon.jpg');
+    const iconDst = path.join(sandboxRoot, 'Pictures', 'sub-icon.jpg');
+    if (fs.existsSync(iconSrc) && !fs.existsSync(iconDst)) {
+      fs.copyFileSync(iconSrc, iconDst);
+    }
+  } catch {
+    // Ignore transient temp seeding errors
+  }
+
+  const roots: RemoteFileRoot[] = [
+    { label: 'Sandbox Home', path: '/' },
+    { label: 'Desktop', path: '/Desktop' },
+    { label: 'Documents', path: '/Documents' },
+    { label: 'Downloads', path: '/Downloads' },
+    { label: 'Pictures', path: '/Pictures' },
+    { label: 'Logs', path: '/Logs' },
+  ];
+
+  const isInside = (resolved: string): boolean =>
+    resolved === sandboxRoot || resolved.startsWith(sandboxRoot + path.sep);
+
+  const toVirtualPath = (resolved: string): string => {
+    const rel = path.relative(sandboxRoot, resolved).split(path.sep).join('/');
+    return rel ? `/${rel}` : '/';
+  };
+
+  const resolveVirtualPath = (rawPath?: string): string | null => {
+    if (rawPath !== undefined && (typeof rawPath !== 'string' || rawPath.includes('\0'))) {
+      return null;
+    }
+    const cleaned = (rawPath || '/').trim().replace(/^[/\\]+/, '');
+    const resolved = path.resolve(sandboxRoot, cleaned);
+    if (!isInside(resolved)) return null;
+    try {
+      const real = fs.realpathSync(resolved);
+      if (!isInside(real)) return null;
+      return real;
+    } catch {
+      return resolved;
+    }
+  };
+
+  const inferMime = (fileName: string): string => {
+    const ext = path.extname(fileName).toLowerCase();
+    const map: Record<string, string> = {
+      '.txt': 'text/plain; charset=utf-8',
+      '.log': 'text/plain; charset=utf-8',
+      '.md': 'text/markdown; charset=utf-8',
+      '.json': 'application/json; charset=utf-8',
+      '.jpg': 'image/jpeg',
+      '.jpeg': 'image/jpeg',
+      '.png': 'image/png',
+    };
+    return map[ext] || 'application/octet-stream';
+  };
+
+  const listDirectory = (rawPath?: string): Extract<ServerToClientMessage, { type: 'host:files-list' }> => {
+    const targetDir = resolveVirtualPath(rawPath);
+    if (!targetDir) {
+      return {
+        type: 'host:files-list',
+        currentPath: '/',
+        parentPath: null,
+        roots,
+        entries: [],
+        totalCount: 0,
+        platform: `${os.platform()} ${os.arch()} (loopback sandbox)`,
+        error: 'Path is outside the loopback sandbox root.',
+        ts: Date.now(),
+      };
+    }
+
+    try {
+      const dirents = fs.readdirSync(targetDir, { withFileTypes: true });
+      const entries: RemoteFileEntry[] = [];
+      for (const d of dirents) {
+        const full = path.join(targetDir, d.name);
+        if (!isInside(full)) continue;
+        let kind: RemoteFileEntry['kind'] = d.isDirectory() ? 'dir' : d.isSymbolicLink() ? 'symlink' : 'file';
+        let size = 0;
+        let mtimeMs = 0;
+        try {
+          const st = fs.statSync(full);
+          if (st.isDirectory()) kind = 'dir';
+          size = st.isDirectory() ? 0 : st.size;
+          mtimeMs = st.mtimeMs;
+        } catch {
+          // ignore unreadable entry
+        }
+        entries.push({
+          name: d.name,
+          path: toVirtualPath(full),
+          kind,
+          size,
+          mtimeMs,
+        });
+      }
+      entries.sort((a, b) => {
+        if (a.kind === 'dir' && b.kind !== 'dir') return -1;
+        if (a.kind !== 'dir' && b.kind === 'dir') return 1;
+        return a.name.localeCompare(b.name, undefined, { sensitivity: 'base' });
+      });
+
+      const currentVirtual = toVirtualPath(targetDir);
+      const parentRaw = path.dirname(targetDir);
+      const parentPath = currentVirtual !== '/' && isInside(parentRaw) ? toVirtualPath(parentRaw) : null;
+
+      return {
+        type: 'host:files-list',
+        currentPath: currentVirtual,
+        parentPath,
+        roots,
+        entries,
+        totalCount: entries.length,
+        platform: `${os.platform()} ${os.arch()} (loopback sandbox)`,
+        ts: Date.now(),
+      };
+    } catch (err) {
+      return {
+        type: 'host:files-list',
+        currentPath: toVirtualPath(targetDir),
+        parentPath: '/',
+        roots,
+        entries: [],
+        totalCount: 0,
+        platform: `${os.platform()} ${os.arch()} (loopback sandbox)`,
+        error: (err as Error).message || 'Unable to list directory.',
+        ts: Date.now(),
+      };
+    }
+  };
+
+  const streamFile = (
+    rawPath: string,
+    requestId: string,
+    emitChunk: (chunk: Extract<ServerToClientMessage, { type: 'host:file-download' }>) => void,
+  ) => {
+    const resolved = resolveVirtualPath(rawPath);
+    const fail = (error: string) => {
+      emitChunk({
+        type: 'host:file-download',
+        requestId,
+        path: rawPath,
+        fileName: path.basename(rawPath || 'file'),
+        mimeType: 'application/octet-stream',
+        totalSize: 0,
+        chunkIndex: 0,
+        totalChunks: 0,
+        dataBase64: '',
+        done: true,
+        error,
+      });
+    };
+
+    if (!resolved) {
+      fail('Access denied: path outside loopback sandbox.');
+      return;
+    }
+
+    let stat: fs.Stats;
+    try {
+      stat = fs.statSync(resolved);
+    } catch (err) {
+      fail((err as Error).message || 'File not found.');
+      return;
+    }
+
+    if (!stat.isFile()) {
+      fail('Selected entry is not a regular file.');
+      return;
+    }
+    if (stat.size > MAX_DOWNLOAD_BYTES) {
+      fail('File exceeds 25 MB sandbox transfer limit.');
+      return;
+    }
+
+    const fileName = path.basename(resolved);
+    const mimeType = inferMime(fileName);
+    const virtualPath = toVirtualPath(resolved);
+    const totalSize = stat.size;
+    if (totalSize === 0) {
+      emitChunk({
+        type: 'host:file-download',
+        requestId,
+        path: virtualPath,
+        fileName,
+        mimeType,
+        totalSize: 0,
+        chunkIndex: 0,
+        totalChunks: 1,
+        dataBase64: '',
+        done: true,
+      });
+      return;
+    }
+
+    const totalChunks = Math.ceil(totalSize / CHUNK_BYTES);
+    let fd: number;
+    try {
+      fd = fs.openSync(resolved, 'r');
+    } catch (err) {
+      fail((err as Error).message || 'Unable to open file.');
+      return;
+    }
+
+    let chunkIndex = 0;
+    let offset = 0;
+    const sendNext = () => {
+      try {
+        const toRead = Math.min(CHUNK_BYTES, totalSize - offset);
+        const buf = Buffer.allocUnsafe(toRead);
+        const bytesRead = fs.readSync(fd, buf, 0, toRead, offset);
+        offset += bytesRead;
+        const done = offset >= totalSize || chunkIndex + 1 >= totalChunks;
+        emitChunk({
+          type: 'host:file-download',
+          requestId,
+          path: virtualPath,
+          fileName,
+          mimeType,
+          totalSize,
+          chunkIndex,
+          totalChunks,
+          dataBase64: buf.subarray(0, bytesRead).toString('base64'),
+          done,
+        });
+        chunkIndex += 1;
+        if (done) {
+          try {
+            fs.closeSync(fd);
+          } catch {
+            // ignore
+          }
+        } else {
+          setImmediate(sendNext);
+        }
+      } catch (err) {
+        try {
+          fs.closeSync(fd);
+        } catch {
+          // ignore
+        }
+        fail((err as Error).message || 'Read error during transfer.');
+      }
+    };
+    sendNext();
+  };
+
+  return { listDirectory, streamFile };
+}
+
+function tierRank(t: PlanTier): number {
+  return t === 'pro' ? 2 : t === 'pack' ? 1 : 0;
+}
+
 async function startServer(): Promise<void> {
+  const accountStore = new StandaloneAccountStore();
+  await accountStore.init();
+
+  const stripeSecret = process.env.STRIPE_SECRET_KEY?.trim() || '';
+  const stripeWebhookSecret = process.env.STRIPE_WEBHOOK_SECRET?.trim() || '';
+  const stripe = stripeSecret ? new Stripe(stripeSecret) : null;
+  const devSandboxAllowed =
+    process.env.NODE_ENV !== 'production' ||
+    process.env.ALLOW_DEV_BILLING_SANDBOX?.trim().toLowerCase() === 'true';
+
   const app = express();
-  app.use(express.json());
+  const loopDelayMonitor = monitorEventLoopDelay({ resolution: 20 });
+  loopDelayMonitor.enable();
+
+  const sampleHostStats = createOsStatsSampler();
+  const directClients = new Set<WebSocket>();
+  const authedAdminSockets = new Set<WebSocket>();
+  const telemetryHistory: TelemetrySample[] = [];
+  const auditLog: AdminAuditEvent[] = [];
+
+  function recordAudit(category: AdminAuditCategory, action: string, detail: string): void {
+    auditLog.unshift({
+      id: crypto.randomUUID().slice(0, 12),
+      ts: Date.now(),
+      category,
+      action,
+      detail: detail.slice(0, 280),
+    });
+    if (auditLog.length > 150) {
+      auditLog.length = 150;
+    }
+  }
+
+  recordAudit('system', 'server:start', `sub relay booted (${accountStore.getStorageInfo().storageBackend})`);
+
+  // Stripe Webhook MUST receive raw Buffer body before express.json() parses it
+  app.post('/api/stripe/webhook', express.raw({ type: 'application/json' }), async (req, res) => {
+    if (!stripe || !stripeWebhookSecret) {
+      res.status(503).json({ error: 'Stripe webhook is not configured.' });
+      return;
+    }
+    const sig = req.headers['stripe-signature'];
+    if (typeof sig !== 'string') {
+      res.status(400).send('Missing stripe-signature header');
+      return;
+    }
+
+    let event: Stripe.Event;
+    try {
+      event = stripe.webhooks.constructEvent(req.body as Buffer, sig, stripeWebhookSecret);
+    } catch (err) {
+      res.status(400).send(`Webhook signature failed: ${err instanceof Error ? err.message : 'invalid'}`);
+      return;
+    }
+
+    try {
+      if (event.type === 'checkout.session.completed') {
+        const session = event.data.object as Stripe.Checkout.Session;
+        const userId = session.metadata?.userId;
+        const itemId = session.metadata?.itemId as BillingItemId | undefined;
+        if (userId && itemId && BILLING_CATALOG[itemId]) {
+          await accountStore.applyBillingOrder({
+            orderId: session.id,
+            userId,
+            itemId,
+            provider: 'stripe',
+            stripeCustomerId: typeof session.customer === 'string' ? session.customer : null,
+            stripeSubscriptionId:
+              typeof session.subscription === 'string' ? session.subscription : null,
+          });
+          recordAudit('billing', 'stripe:order', `Stripe checkout completed: ${itemId} for user ${userId}`);
+        }
+      } else if (event.type === 'customer.subscription.deleted') {
+        const sub = event.data.object as Stripe.Subscription;
+        if (sub.id) {
+          await accountStore.deactivateProSubscription(sub.id);
+          recordAudit('billing', 'stripe:sub-ended', `Stripe subscription cancelled: ${sub.id}`);
+        }
+      }
+      res.json({ received: true });
+    } catch (err) {
+      console.error('[stripe webhook error]', err);
+      res.status(500).json({ error: 'Webhook processing error' });
+    }
+  });
+
+  app.use(express.json({ limit: '256kb' }));
+
+  interface AuthedRequest extends Request {
+    authUser?: StoredUserDoc;
+  }
+
+  const requireAuth = async (req: AuthedRequest, res: Response, next: NextFunction) => {
+    const authHeader = req.headers.authorization;
+    if (typeof authHeader !== 'string' || !authHeader.startsWith('Bearer ')) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    const token = authHeader.slice(7).trim();
+    const user = await accountStore.verifyAuthToken(token);
+    if (!user) {
+      res.status(401).json({ error: 'Invalid or expired session token.' });
+      return;
+    }
+    req.authUser = user;
+    next();
+  };
+
+  const requireAdmin = async (req: Request, res: Response, next: NextFunction) => {
+    const authHeader = req.headers.authorization;
+    if (typeof authHeader !== 'string' || !authHeader.startsWith('Bearer ')) {
+      res.status(401).json({ error: 'Admin authentication required.' });
+      return;
+    }
+    const token = authHeader.slice(7).trim();
+    const valid = await accountStore.verifyAdminToken(token);
+    if (!valid) {
+      res.status(401).json({ error: 'Invalid or expired admin token.' });
+      return;
+    }
+    next();
+  };
 
   app.get('/api/health', (_req, res) => {
+    const mailtrap = getMailtrapConfig();
     res.json({
       ok: true,
       uptimeSec: Math.round(process.uptime()),
       activeSessions: rooms.size,
+      ...accountStore.getStorageInfo(),
+      stripeConfigured: Boolean(stripe),
+      mailtrapConfigured: mailtrap.configured,
+      mailtrapMode: mailtrap.mode,
+    });
+  });
+
+  app.get('/api/plans', (_req, res) => {
+    const cfg = getRelayPlanConfig();
+    const mailtrap = getMailtrapConfig();
+    const catalog = Object.values(BILLING_CATALOG).map((entry) => ({
+      id: entry.id,
+      name: entry.name,
+      kind: entry.kind,
+      priceUsd: entry.priceUsd,
+      intervalLabel: entry.intervalLabel,
+      summary: entry.summary,
+      addSeconds: entry.addSeconds,
+      addBytes: entry.addBytes,
+      stripePriceConfigured: Boolean(process.env[entry.stripePriceEnvKey]?.trim()),
+    }));
+    res.json({
+      freeConfig: {
+        sessionLimitSec: cfg.freeSessionLimitSec,
+        dailyLimitSec: cfg.freeDailyLimitSec,
+        maxFps: cfg.freeMaxFps,
+        maxViewers: 1,
+        lockedFeatures: [...FREE_LOCKED_FEATURES],
+      },
+      catalog,
+      stripeConfigured: Boolean(stripe),
+      devSandboxAllowed,
+      mailtrapConfigured: mailtrap.configured,
+      mailtrapMode: mailtrap.mode,
+      ...accountStore.getStorageInfo(),
+    });
+  });
+
+  app.post('/api/auth/register', async (req, res) => {
+    const { email, password, displayName } = (req.body ?? {}) as Record<string, unknown>;
+    const mailtrap = getMailtrapConfig();
+    const result = await accountStore.registerUser(email, password, displayName, {
+      requireEmailVerification: mailtrap.configured,
+    });
+    if (!result.ok) {
+      res.status(400).json({ error: result.error });
+      return;
+    }
+
+    let verificationSent = false;
+    let verificationError: string | null = null;
+    if (mailtrap.configured && result.verificationCode) {
+      const sent = await sendVerificationCodeEmail({
+        toEmail: result.user.email,
+        toName: result.user.displayName,
+        code: result.verificationCode,
+        expiresMinutes: 15,
+      });
+      if (sent.ok) {
+        verificationSent = true;
+        recordAudit(
+          'auth',
+          'user:email-code-sent',
+          `Sent verification code to ${result.user.email} (${sent.mode})`,
+        );
+      } else {
+        verificationError = sent.error;
+        recordAudit(
+          'auth',
+          'user:email-code-failed',
+          `Mailtrap delivery failed for ${result.user.email}: ${sent.error}`,
+        );
+      }
+    }
+
+    recordAudit('auth', 'user:register', `Registered account ${result.user.email}`);
+    res.status(201).json({
+      token: result.token,
+      user: accountStore.toPublicProfile(result.user),
+      orders: [],
+      mailtrapConfigured: mailtrap.configured,
+      mailtrapMode: mailtrap.mode,
+      verificationSent,
+      verificationError,
+      ...accountStore.getStorageInfo(),
+    });
+  });
+
+  app.post('/api/auth/login', async (req, res) => {
+    const { email, password } = (req.body ?? {}) as Record<string, unknown>;
+    const mailtrap = getMailtrapConfig();
+    const result = await accountStore.loginUser(email, password);
+    if (!result.ok) {
+      res.status(401).json({ error: result.error });
+      return;
+    }
+    recordAudit('auth', 'user:login', `Signed in ${result.user.email}`);
+    const orders = await accountStore.listOrdersForUser(result.user.id);
+    res.json({
+      token: result.token,
+      user: accountStore.toPublicProfile(result.user),
+      orders,
+      mailtrapConfigured: mailtrap.configured,
+      mailtrapMode: mailtrap.mode,
+      ...accountStore.getStorageInfo(),
+    });
+  });
+
+  app.post('/api/auth/verify-email', requireAuth, async (req: AuthedRequest, res) => {
+    const { code } = (req.body ?? {}) as { code?: unknown };
+    const result = await accountStore.verifyEmailCode(req.authUser!.id, code);
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    recordAudit('auth', 'user:email-verified', `Verified email ${result.user.email}`);
+    const orders = await accountStore.listOrdersForUser(result.user.id);
+    res.json({
+      ok: true,
+      user: accountStore.toPublicProfile(result.user),
+      orders,
+    });
+  });
+
+  app.post('/api/auth/resend-verification', requireAuth, async (req: AuthedRequest, res) => {
+    const mailtrap = getMailtrapConfig();
+    if (!mailtrap.configured) {
+      res.status(503).json({ error: 'Mailtrap email verification is not configured on this server.' });
+      return;
+    }
+    const issued = await accountStore.issueEmailVerificationCode(req.authUser!.id);
+    if (!issued.ok) {
+      res.status(issued.status).json({ error: issued.error });
+      return;
+    }
+    const sent = await sendVerificationCodeEmail({
+      toEmail: issued.user.email,
+      toName: issued.user.displayName,
+      code: issued.code,
+      expiresMinutes: issued.expiresMinutes,
+    });
+    if (!sent.ok) {
+      recordAudit(
+        'auth',
+        'user:email-code-failed',
+        `Mailtrap resend failed for ${issued.user.email}: ${sent.error}`,
+      );
+      res.status(502).json({ error: `Mailtrap send failed: ${sent.error}` });
+      return;
+    }
+    recordAudit('auth', 'user:email-code-sent', `Resent verification code to ${issued.user.email}`);
+    res.json({
+      ok: true,
+      mode: sent.mode,
+      expiresMinutes: issued.expiresMinutes,
+      user: accountStore.toPublicProfile(issued.user),
+    });
+  });
+
+  app.post('/api/auth/logout', requireAuth, async (req: AuthedRequest, res) => {
+    if (req.authUser) {
+      await accountStore.revokeTokens(req.authUser.id);
+    }
+    res.json({ ok: true });
+  });
+
+  app.get('/api/auth/me', requireAuth, async (req: AuthedRequest, res) => {
+    const user = req.authUser!;
+    const mailtrap = getMailtrapConfig();
+    const orders = await accountStore.listOrdersForUser(user.id);
+    res.json({
+      user: accountStore.toPublicProfile(user),
+      orders,
+      mailtrapConfigured: mailtrap.configured,
+      mailtrapMode: mailtrap.mode,
+      ...accountStore.getStorageInfo(),
+    });
+  });
+
+  app.post('/api/auth/rotate-host-key', requireAuth, async (req: AuthedRequest, res) => {
+    const mailtrap = getMailtrapConfig();
+    if (mailtrap.configured && req.authUser!.emailVerified === false) {
+      res.status(403).json({ error: 'Verify your email confirmation code before rotating your Host Key.' });
+      return;
+    }
+    const updated = await accountStore.rotateHostKey(req.authUser!.id);
+    if (!updated) {
+      res.status(404).json({ error: 'Account not found.' });
+      return;
+    }
+    res.json({ user: accountStore.toPublicProfile(updated) });
+  });
+
+  app.put('/api/auth/session-name', requireAuth, async (req: AuthedRequest, res) => {
+    const { sessionId } = (req.body ?? {}) as { sessionId?: unknown };
+    const result = await accountStore.updateDefaultSessionId(req.authUser!.id, sessionId);
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    recordAudit(
+      'auth',
+      'user:session-renamed',
+      `Saved session "${result.sessionId}" for ${result.user.email}`,
+    );
+    res.json({
+      ok: true,
+      sessionId: result.sessionId,
+      user: accountStore.toPublicProfile(result.user),
+    });
+  });
+
+  app.post('/api/billing/checkout', requireAuth, async (req: AuthedRequest, res) => {
+    const mailtrap = getMailtrapConfig();
+    if (mailtrap.configured && req.authUser!.emailVerified === false) {
+      res.status(403).json({ error: 'Verify your email confirmation code before purchasing a plan.' });
+      return;
+    }
+    const rawItemId = (req.body as { itemId?: unknown } | undefined)?.itemId;
+    if (typeof rawItemId !== 'string' || !(rawItemId in BILLING_CATALOG)) {
+      res.status(400).json({ error: 'Unknown billing item.' });
+      return;
+    }
+    const itemId = rawItemId as BillingItemId;
+    const entry = BILLING_CATALOG[itemId];
+    const priceId = process.env[entry.stripePriceEnvKey]?.trim();
+    const user = req.authUser!;
+
+    if (!stripe || !priceId) {
+      res.status(503).json({
+        error: `Stripe checkout is not configured yet. Set STRIPE_SECRET_KEY and ${entry.stripePriceEnvKey} in .env.`,
+        devSandboxAllowed,
+      });
+      return;
+    }
+
+    const rawAppUrl = process.env.APP_URL?.trim();
+    const baseUrl =
+      rawAppUrl && /^https?:\/\//i.test(rawAppUrl)
+        ? rawAppUrl.replace(/\/+$/, '')
+        : `${req.protocol}://${req.get('host')}`;
+
+    try {
+      const session = await stripe.checkout.sessions.create({
+        mode: entry.kind === 'subscription' ? 'subscription' : 'payment',
+        customer_email: user.email,
+        line_items: [{ price: priceId, quantity: 1 }],
+        metadata: {
+          userId: user.id,
+          itemId: entry.id,
+        },
+        success_url: `${baseUrl}/?view=account&checkout=success`,
+        cancel_url: `${baseUrl}/?view=account&checkout=cancelled`,
+      });
+      res.json({ mode: 'stripe', checkoutUrl: session.url, sessionId: session.id });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to create Stripe checkout session.',
+      });
+    }
+  });
+
+  app.post('/api/billing/sandbox-apply', requireAuth, async (req: AuthedRequest, res) => {
+    if (!devSandboxAllowed) {
+      res.status(403).json({ error: 'Dev sandbox billing is disabled in production.' });
+      return;
+    }
+    const mailtrap = getMailtrapConfig();
+    if (mailtrap.configured && req.authUser!.emailVerified === false) {
+      res.status(403).json({ error: 'Verify your email confirmation code first.' });
+      return;
+    }
+    const rawItemId = (req.body as { itemId?: unknown } | undefined)?.itemId;
+    if (typeof rawItemId !== 'string' || !(rawItemId in BILLING_CATALOG)) {
+      res.status(400).json({ error: 'Unknown billing item.' });
+      return;
+    }
+    const itemId = rawItemId as BillingItemId;
+    const user = req.authUser!;
+    const orderId = `sandbox_${crypto.randomUUID()}`;
+    const result = await accountStore.applyBillingOrder({
+      orderId,
+      userId: user.id,
+      itemId,
+      provider: 'sandbox',
+    });
+    if (!result.user) {
+      res.status(404).json({ error: 'Account not found.' });
+      return;
+    }
+    const orders = await accountStore.listOrdersForUser(user.id);
+    recordAudit('billing', 'sandbox:order', `Sandbox ${itemId} applied to ${user.email}`);
+    res.json({
+      ok: true,
+      user: accountStore.toPublicProfile(result.user),
+      orders,
     });
   });
 
@@ -223,14 +1035,499 @@ async function startServer(): Promise<void> {
     res.json({ iceServers, wssBridgePath: '/ws' });
   });
 
+  async function refreshRoomEntitlement(room: RoomState): Promise<void> {
+    const cfg = getRelayPlanConfig();
+    let bestUser: StoredUserDoc | null = null;
+    if (room.hostUserId) {
+      bestUser = await accountStore.findById(room.hostUserId);
+    }
+    let bestTier: PlanTier = bestUser ? accountStore.resolveEffectiveTier(bestUser) : 'free';
+    for (const viewer of room.viewers.values()) {
+      if (!viewer.userId) continue;
+      const vUser = await accountStore.findById(viewer.userId);
+      if (!vUser) continue;
+      const vTier = accountStore.resolveEffectiveTier(vUser);
+      if (!bestUser || tierRank(vTier) > tierRank(bestTier)) {
+        bestUser = vUser;
+        bestTier = vTier;
+      }
+    }
+
+    if (bestUser) {
+      room.ownerUserId = bestUser.id;
+      room.tier = bestTier;
+      if (bestTier === 'pro') {
+        room.lockedFeatures = [];
+        room.maxFps = 60;
+        room.maxViewers = 8;
+        room.sessionLimitSec = null;
+        room.dailyRemainingBaseSec = null;
+        room.packSecondsBase = bestUser.packSecondsRemaining;
+        room.packBytesBase = bestUser.packBytesRemaining;
+      } else if (bestTier === 'pack') {
+        room.lockedFeatures = [];
+        room.maxFps = 60;
+        room.maxViewers = 4;
+        room.sessionLimitSec = null;
+        room.dailyRemainingBaseSec = null;
+        room.packSecondsBase = bestUser.packSecondsRemaining;
+        room.packBytesBase = bestUser.packBytesRemaining;
+      } else {
+        room.lockedFeatures = [...FREE_LOCKED_FEATURES];
+        room.maxFps = cfg.freeMaxFps;
+        room.maxViewers = 1;
+        room.sessionLimitSec = cfg.freeSessionLimitSec;
+        room.dailyRemainingBaseSec = Math.max(0, cfg.freeDailyLimitSec - bestUser.dailySecondsUsed);
+        room.packSecondsBase = 0;
+        room.packBytesBase = 0;
+      }
+      return;
+    }
+
+    room.ownerUserId = null;
+    room.tier = 'free';
+    room.lockedFeatures = [...FREE_LOCKED_FEATURES];
+    room.maxFps = cfg.freeMaxFps;
+    room.maxViewers = 1;
+    room.sessionLimitSec = cfg.freeSessionLimitSec;
+    room.dailyRemainingBaseSec = getAnonDailyRemaining(room.anonIpKey);
+    room.packSecondsBase = 0;
+    room.packBytesBase = 0;
+  }
+
+  async function flushRoomUsage(room: RoomState): Promise<void> {
+    const sec = room.pendingUsageSec;
+    const bytes = room.pendingUsageBytes;
+    if (sec <= 0 && bytes <= 0) return;
+    room.pendingUsageSec = 0;
+    room.pendingUsageBytes = 0;
+
+    if (room.ownerUserId) {
+      await accountStore.recordRelayUsage(room.ownerUserId, sec, bytes, room.tier);
+    } else if (sec > 0) {
+      addAnonDailyUsage(room.anonIpKey, sec);
+    }
+    await refreshRoomEntitlement(room);
+  }
+
+  async function detachClient(meta: ClientSocketMeta): Promise<void> {
+    if (!meta.sessionId) return;
+    const room = rooms.get(meta.sessionId);
+    if (!room) {
+      meta.sessionId = null;
+      meta.role = null;
+      return;
+    }
+
+    if (meta.role === 'host' && room.host?.id === meta.id) {
+      room.host = null;
+      room.hostUserId = null;
+    } else if (meta.role === 'viewer') {
+      room.viewers.delete(meta.id);
+    }
+
+    meta.sessionId = null;
+    meta.role = null;
+
+    await flushRoomUsage(room);
+
+    if (!room.host && room.viewers.size === 0) {
+      rooms.delete(room.sessionId);
+    } else {
+      await refreshRoomEntitlement(room);
+      broadcastRoomState(room);
+    }
+  }
+
   const server = http.createServer(app);
   const wss = new WebSocketServer({ noServer: true, maxPayload: 16 * 1024 * 1024 });
   const directWss = new WebSocketServer({ noServer: true, maxPayload: 16 * 1024 * 1024 });
+  const adminWss = new WebSocketServer({ noServer: true, maxPayload: 128 * 1024 });
   const nodeEngine = new NodeHostEngine();
-  const sampleHostStats = createOsStatsSampler();
-  const directClients = new Set<WebSocket>();
 
-  // Direct Node.js -> Remote Browser broadcast loop (dirty-frame driven + 1s clock tick)
+  function sampleCurrentStatsSnapshot() {
+    const base = sampleHostStats();
+    const mem = process.memoryUsage();
+    const lagMs = Math.max(0, Math.round((loopDelayMonitor.mean / 1_000_000) * 10) / 10);
+    loopDelayMonitor.reset();
+    return {
+      ...base,
+      heapUsedMb: Math.round(mem.heapUsed / (1024 * 1024)),
+      eventLoopLagMs: Number.isFinite(lagMs) ? lagMs : 0,
+    };
+  }
+
+  async function buildAdminOverview(): Promise<AdminOverviewSnapshot> {
+    const host = sampleCurrentStatsSnapshot();
+    const adminStatus = await accountStore.getAdminStatus();
+    const accounts = await accountStore.getAdminAccountsAndOrdersSnapshot();
+
+    const sessions: AdminSessionSnapshot[] = [];
+    let totalRelayViewers = 0;
+    let totalBytesRelayed = 0;
+    let totalFramesRelayed = 0;
+    let totalInputEventsRelayed = 0;
+
+    for (const room of rooms.values()) {
+      const q = buildRoomQuota(room);
+      totalRelayViewers += room.viewers.size;
+      totalBytesRelayed += room.bytesRelayed;
+      totalFramesRelayed += room.framesRelayed;
+      totalInputEventsRelayed += room.inputEventsRelayed;
+      sessions.push({
+        sessionId: room.sessionId,
+        hostConnected: room.host !== null,
+        hostLabel: room.hostLabel,
+        hostKind: room.hostKind,
+        tier: room.tier,
+        viewerCount: room.viewers.size,
+        maxViewers: room.maxViewers,
+        maxFps: room.maxFps,
+        hasPin: room.pin.length > 0,
+        framesRelayed: room.framesRelayed,
+        bytesRelayed: room.bytesRelayed,
+        inputEventsRelayed: room.inputEventsRelayed,
+        width: room.width,
+        height: room.height,
+        sessionSecondsUsed: room.sessionSecondsUsed,
+        sessionLimitSec: room.sessionLimitSec,
+        dailyRemainingSec: q.dailyRemainingSec,
+        packSecondsRemaining: q.packSecondsRemaining,
+        createdAt: room.createdAt,
+      });
+    }
+
+    sessions.sort((a, b) => b.createdAt - a.createdAt);
+
+    return {
+      ts: Date.now(),
+      server: {
+        uptimeSec: Math.round(process.uptime()),
+        nodeVersion: process.version,
+        platform: host.platform,
+        hostname: host.hostname,
+        cpuCores: host.cpuCores,
+        cpuModel: host.cpuModel,
+        cpuPercent: host.cpuPercent,
+        loadAvg1m: host.loadAvg1m,
+        memTotalMb: host.memTotalMb,
+        memUsedMb: host.memUsedMb,
+        memPercent: host.memPercent,
+        processRssMb: host.processRssMb,
+        heapUsedMb: host.heapUsedMb,
+        eventLoopLagMs: host.eventLoopLagMs,
+        ...accountStore.getStorageInfo(),
+        stripeConfigured: Boolean(stripe),
+        turnConfigured: Boolean(process.env.TURN_URL?.trim()),
+        mailtrapConfigured: getMailtrapConfig().configured,
+        mailtrapMode: getMailtrapConfig().mode,
+        envPasscodeActive: adminStatus.envPasscodeActive,
+      },
+      relay: {
+        activeRooms: rooms.size,
+        totalRelayViewers,
+        directClients: directClients.size,
+        directAudioEnabled: nodeEngine.isAudioEnabled(),
+        totalBytesRelayed,
+        totalFramesRelayed,
+        totalInputEventsRelayed,
+        sessions,
+      },
+      accounts,
+      telemetry: [...telemetryHistory],
+      auditLog: [...auditLog],
+    };
+  }
+
+  let prevSampleBytes = 0;
+  let prevSampleFrames = 0;
+  let prevSampleAt = Date.now();
+
+  setInterval(() => {
+    const now = Date.now();
+    const dtSec = Math.max(0.5, (now - prevSampleAt) / 1000);
+    let curBytes = 0;
+    let curFrames = 0;
+    let curViewers = 0;
+    for (const room of rooms.values()) {
+      curBytes += room.bytesRelayed;
+      curFrames += room.framesRelayed;
+      curViewers += room.viewers.size;
+    }
+    const deltaBytes = Math.max(0, curBytes - prevSampleBytes);
+    const deltaFrames = Math.max(0, curFrames - prevSampleFrames);
+    prevSampleBytes = curBytes;
+    prevSampleFrames = curFrames;
+    prevSampleAt = now;
+
+    const host = sampleCurrentStatsSnapshot();
+    telemetryHistory.push({
+      ts: now,
+      cpuPercent: host.cpuPercent,
+      memPercent: host.memPercent,
+      processRssMb: host.processRssMb,
+      heapUsedMb: host.heapUsedMb,
+      eventLoopLagMs: host.eventLoopLagMs,
+      activeRooms: rooms.size,
+      activeViewers: curViewers,
+      directClients: directClients.size,
+      relayBytesPerSec: Math.round(deltaBytes / dtSec),
+      relayFramesPerSec: Math.round((deltaFrames / dtSec) * 10) / 10,
+    });
+    if (telemetryHistory.length > 60) {
+      telemetryHistory.shift();
+    }
+
+    if (authedAdminSockets.size > 0) {
+      void buildAdminOverview().then((overview) => {
+        const msg = JSON.stringify({ type: 'admin:overview', overview });
+        for (const adminWs of authedAdminSockets) {
+          if (adminWs.readyState === WebSocket.OPEN && adminWs.bufferedAmount < 512 * 1024) {
+            adminWs.send(msg);
+          }
+        }
+      });
+    }
+  }, 2000);
+
+  // Admin Console & Real-Time Monitoring REST API
+  app.get('/api/admin/status', async (req, res) => {
+    const status = await accountStore.getAdminStatus();
+    const authHeader = req.headers.authorization;
+    let unlocked = false;
+    if (typeof authHeader === 'string' && authHeader.startsWith('Bearer ')) {
+      unlocked = await accountStore.verifyAdminToken(authHeader.slice(7).trim());
+    }
+    res.json({ ...status, unlocked });
+  });
+
+  app.post('/api/admin/claim', async (req, res) => {
+    const { passcode } = (req.body ?? {}) as { passcode?: unknown };
+    const result = await accountStore.claimAdminPasscode(passcode);
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    recordAudit('admin', 'admin:claimed', 'Initial admin passcode claimed & hashed on server');
+    res.status(201).json({ ok: true, token: result.token });
+  });
+
+  app.post('/api/admin/login', async (req, res) => {
+    const { passcode } = (req.body ?? {}) as { passcode?: unknown };
+    const result = await accountStore.loginAdmin(passcode);
+    if (!result.ok) {
+      recordAudit('admin', 'admin:login-failed', 'Rejected invalid admin sign-in attempt');
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    recordAudit('admin', 'admin:login', 'Admin console unlocked');
+    res.json({ ok: true, token: result.token });
+  });
+
+  app.post('/api/admin/logout', requireAdmin, async (_req, res) => {
+    await accountStore.revokeAdminTokens();
+    for (const adminWs of authedAdminSockets) {
+      adminWs.close(4000, 'Admin logged out');
+    }
+    authedAdminSockets.clear();
+    recordAudit('admin', 'admin:logout', 'Admin console locked and tokens revoked');
+    res.json({ ok: true });
+  });
+
+  app.get('/api/admin/overview', requireAdmin, async (_req, res) => {
+    const overview = await buildAdminOverview();
+    res.json(overview);
+  });
+
+  app.post('/api/admin/sessions/:sessionId/terminate', requireAdmin, async (req, res) => {
+    const rawId = typeof req.params.sessionId === 'string' ? req.params.sessionId.trim().toLowerCase() : '';
+    const room = rooms.get(rawId);
+    if (!room) {
+      res.status(404).json({ error: 'Relay session not found.' });
+      return;
+    }
+
+    await flushRoomUsage(room);
+    const termMsg: ServerToClientMessage = {
+      type: 'session:error',
+      code: 'ADMIN_TERMINATED',
+      message: 'Session terminated by server administrator.',
+    };
+    if (room.host) {
+      sendJson(room.host.ws, termMsg);
+      room.host.sessionId = null;
+      room.host.role = null;
+      room.host.ws.close(4008, 'Terminated by admin');
+    }
+    for (const viewer of room.viewers.values()) {
+      sendJson(viewer.ws, termMsg);
+      viewer.sessionId = null;
+      viewer.role = null;
+      viewer.ws.close(4008, 'Terminated by admin');
+    }
+    rooms.delete(rawId);
+    recordAudit('admin', 'session:terminated', `Admin terminated Cloud Relay session "${rawId}"`);
+    const overview = await buildAdminOverview();
+    res.json({ ok: true, overview });
+  });
+
+  app.post('/api/admin/direct/disconnect', requireAdmin, async (_req, res) => {
+    let closedCount = 0;
+    for (const client of directClients) {
+      closedCount += 1;
+      client.close(4008, 'Disconnected by admin');
+    }
+    directClients.clear();
+    nodeEngine.setAudioEnabled(false);
+    recordAudit('admin', 'direct:disconnect', `Disconnected ${closedCount} Direct Loopback client(s)`);
+    const overview = await buildAdminOverview();
+    res.json({ ok: true, closedCount, overview });
+  });
+
+  app.post('/api/admin/users/:userId/action', requireAdmin, async (req, res) => {
+    const userId = typeof req.params.userId === 'string' ? req.params.userId.trim() : '';
+    const action = (req.body as { action?: unknown } | undefined)?.action;
+    const validActions = new Set<AdminUserAction>([
+      'grant_pro',
+      'revoke_pro',
+      'add_pack_10h',
+      'reset_daily',
+      'rotate_host_key',
+      'revoke_sessions',
+    ]);
+    if (!userId || typeof action !== 'string' || !validActions.has(action as AdminUserAction)) {
+      res.status(400).json({ error: 'Invalid user ID or admin action.' });
+      return;
+    }
+
+    const result = await accountStore.adminUpdateUser(userId, action as AdminUserAction);
+    if (!result.ok) {
+      res.status(404).json({ error: result.error });
+      return;
+    }
+
+    for (const room of rooms.values()) {
+      if (room.ownerUserId === userId || room.hostUserId === userId) {
+        await refreshRoomEntitlement(room);
+        broadcastRoomQuota(room);
+        broadcastRoomState(room);
+      }
+    }
+
+    recordAudit('admin', `user:${action}`, result.detail);
+    const overview = await buildAdminOverview();
+    res.json({ ok: true, detail: result.detail, overview });
+  });
+
+  adminWss.on('connection', (ws: WebSocket) => {
+    let authenticated = false;
+
+    ws.on('message', async (raw: RawData, isBinary: boolean) => {
+      if (isBinary) return;
+      let msg: { type?: string; token?: string };
+      try {
+        msg = JSON.parse(rawDataToBuffer(raw).toString('utf8')) as { type?: string; token?: string };
+      } catch {
+        return;
+      }
+      if (msg.type === 'admin:auth') {
+        const valid = await accountStore.verifyAdminToken(msg.token);
+        if (!valid) {
+          ws.send(JSON.stringify({ type: 'admin:error', error: 'Invalid admin token' }));
+          ws.close(4001, 'Unauthorized');
+          return;
+        }
+        authenticated = true;
+        authedAdminSockets.add(ws);
+        const overview = await buildAdminOverview();
+        if (ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ type: 'admin:overview', overview }));
+        }
+        return;
+      }
+      if (!authenticated) {
+        ws.close(4001, 'Unauthorized');
+        return;
+      }
+      if (msg.type === 'admin:refresh') {
+        const overview = await buildAdminOverview();
+        if (ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ type: 'admin:overview', overview }));
+        }
+      }
+    });
+
+    ws.on('close', () => {
+      authedAdminSockets.delete(ws);
+    });
+    ws.on('error', () => {
+      authedAdminSockets.delete(ws);
+    });
+  });
+
+  // Cloud Relay 1s quota metering & time-limit enforcement loop
+  setInterval(() => {
+    for (const room of rooms.values()) {
+      if (!room.host || room.viewers.size === 0) continue;
+
+      room.sessionSecondsUsed += 1;
+      room.pendingUsageSec += 1;
+      room.tickCounter += 1;
+
+      const currentQuota = buildRoomQuota(room);
+      const freeExpired =
+        room.tier === 'free' &&
+        ((currentQuota.sessionRemainingSec !== null && currentQuota.sessionRemainingSec <= 0) ||
+          (currentQuota.dailyRemainingSec !== null && currentQuota.dailyRemainingSec <= 0));
+      const packDepleted =
+        room.tier === 'pack' &&
+        (currentQuota.packSecondsRemaining <= 0 || currentQuota.packBytesRemaining <= 0);
+
+      if (freeExpired) {
+        recordAudit('relay', 'quota:exceeded', `Free limit reached on Cloud Relay session "${room.sessionId}"`);
+        void (async () => {
+          await flushRoomUsage(room);
+          const msg: ServerToClientMessage = {
+            type: 'session:error',
+            code: 'QUOTA_EXCEEDED',
+            message:
+              'Free Cloud Relay session or daily limit reached. Upgrade to Pro or add a Top-Up Pack, or use Direct LAN (always free).',
+          };
+          for (const viewer of room.viewers.values()) {
+            sendJson(viewer.ws, msg);
+            viewer.ws.close(4003, 'Quota exceeded');
+          }
+          if (room.host) {
+            sendJson(room.host.ws, msg);
+          }
+        })();
+        continue;
+      }
+
+      if (packDepleted) {
+        void (async () => {
+          await flushRoomUsage(room);
+          broadcastRoomQuota(room);
+          broadcastRoomState(room);
+        })();
+        continue;
+      }
+
+      if (room.tickCounter % 10 === 0) {
+        void (async () => {
+          await flushRoomUsage(room);
+          broadcastRoomQuota(room);
+        })();
+      } else if (
+        room.tickCounter % 5 === 0 ||
+        (currentQuota.sessionRemainingSec !== null && currentQuota.sessionRemainingSec <= 30)
+      ) {
+        broadcastRoomQuota(room);
+      }
+    }
+  }, 1000);
+
+  // Direct Node.js -> Remote Browser loopback broadcast loop (always free & unlimited)
   setInterval(() => {
     if (directClients.size === 0 || !nodeEngine.isDirty()) return;
     const packet = nodeEngine.encodeNextPacket();
@@ -247,7 +1544,6 @@ async function startServer(): Promise<void> {
     }
   }, 1000);
 
-  // Direct Node.js loopback PCM audio broadcast loop (40 ms chunks when enabled)
   setInterval(() => {
     if (directClients.size === 0 || !nodeEngine.isAudioEnabled()) return;
     const packet = nodeEngine.encodeAudioPacket(48000, 2, 40);
@@ -259,6 +1555,7 @@ async function startServer(): Promise<void> {
   }, 40);
 
   directWss.on('connection', (ws: WebSocket) => {
+    const directFileSandbox = createDirectSandboxFileSystem(path.resolve(__dirname, 'public'));
     directClients.add(ws);
     nodeEngine.markDirty();
 
@@ -275,9 +1572,20 @@ async function startServer(): Promise<void> {
       audioCapable: true,
       audioEnabled: nodeEngine.isAudioEnabled(),
       audioOnly: false,
+      quota: {
+        planTier: 'pro',
+        source: 'direct-lan',
+        sessionRemainingSec: null,
+        dailyRemainingSec: null,
+        packSecondsRemaining: 0,
+        packBytesRemaining: 0,
+        maxFps: 60,
+        maxViewers: 8,
+        lockedFeatures: [],
+        bytesUsedThisSession: 0,
+      },
     });
 
-    // Push immediate initial frame
     ws.send(nodeEngine.encodeNextPacket(), { binary: true });
 
     let directScheduleTimer: NodeJS.Timeout | null = null;
@@ -513,6 +1821,12 @@ async function startServer(): Promise<void> {
           deviceId: msg.deviceId || 'loopback-cam',
           deviceName: 'Loopback Sandbox Virtual Camera',
         });
+      } else if (msg.type === 'host:files-list-request') {
+        sendJson(ws, directFileSandbox.listDirectory(msg.path));
+      } else if (msg.type === 'host:file-download-request') {
+        directFileSandbox.streamFile(msg.path, msg.requestId, (chunk) => {
+          sendJson(ws, chunk);
+        });
       } else if (msg.type === 'input:pointer') {
         nodeEngine.handlePointer(msg);
       } else if (msg.type === 'input:key') {
@@ -538,32 +1852,52 @@ async function startServer(): Promise<void> {
       directWss.handleUpgrade(request, socket, head, (ws) => {
         directWss.emit('connection', ws, request);
       });
+    } else if (pathname === '/ws/admin') {
+      adminWss.handleUpgrade(request, socket, head, (ws) => {
+        adminWss.emit('connection', ws, request);
+      });
     } else if (pathname === '/ws') {
       wss.handleUpgrade(request, socket, head, (ws) => {
         wss.emit('connection', ws, request);
       });
-    } else {
+    } else if (pathname !== '/vite-hmr') {
       socket.destroy();
     }
   });
 
-  wss.on('connection', (ws: WebSocket) => {
+  wss.on('connection', (ws: WebSocket, req: http.IncomingMessage) => {
     const meta: ClientSocketMeta = {
       id: crypto.randomUUID().slice(0, 8),
       ws,
       sessionId: null,
       role: null,
+      userId: null,
+      ipKey: getClientIp(req),
     };
 
-    ws.on('message', (raw: RawData, isBinary: boolean) => {
+    ws.on('message', async (raw: RawData, isBinary: boolean) => {
       if (isBinary) {
         if (!meta.sessionId || meta.role !== 'host') return;
         const room = rooms.get(meta.sessionId);
         if (!room) return;
 
         const buf = rawDataToBuffer(raw);
+        let pktType = 0;
         if (buf.byteLength > FRAME_HEADER_BYTES) {
-          const pktType = buf.readUInt8(0);
+          pktType = buf.readUInt8(0);
+          if (room.tier === 'free') {
+            if (pktType === AUDIO_PACKET_TYPE || pktType === WEBCAM_PACKET_TYPE) {
+              return;
+            }
+            if (pktType === FRAME_PACKET_TYPE) {
+              const minIntervalMs = Math.floor((1000 / Math.max(1, room.maxFps)) * 0.85);
+              const now = Date.now();
+              if (now - room.lastVideoFrameSentAt < minIntervalMs) {
+                return;
+              }
+              room.lastVideoFrameSentAt = now;
+            }
+          }
           if (pktType === FRAME_PACKET_TYPE) {
             room.width = buf.readUInt32BE(1);
             room.height = buf.readUInt32BE(5);
@@ -574,9 +1908,11 @@ async function startServer(): Promise<void> {
         }
 
         room.bytesRelayed += buf.byteLength;
+        if (room.viewers.size > 0) {
+          room.pendingUsageBytes += buf.byteLength;
+        }
 
         for (const viewer of room.viewers.values()) {
-          // Drop frame/audio chunk for congested viewers rather than queueing unbounded memory
           if (viewer.ws.readyState === WebSocket.OPEN && viewer.ws.bufferedAmount < 2 * 1024 * 1024) {
             viewer.ws.send(buf, { binary: true });
           }
@@ -616,14 +1952,27 @@ async function startServer(): Promise<void> {
           return;
         }
 
-        detachClient(meta);
+        await detachClient(meta);
 
+        let authedUser: StoredUserDoc | null = null;
+        if (msg.role === 'host' && msg.hostKey) {
+          authedUser = await accountStore.findByHostKey(msg.hostKey);
+        } else if (msg.authToken) {
+          authedUser = await accountStore.verifyAuthToken(msg.authToken);
+        }
+        if (getMailtrapConfig().configured && authedUser && authedUser.emailVerified === false) {
+          authedUser = null;
+        }
+        meta.userId = authedUser?.id ?? null;
+
+        const cfg = getRelayPlanConfig();
         let room = rooms.get(cleanId);
         if (!room) {
           room = {
             sessionId: cleanId,
             pin: (msg.pin ?? '').trim(),
             host: null,
+            hostUserId: null,
             hostLabel: msg.hostLabel?.trim() || 'Desktop Host',
             hostKind: msg.hostKind ?? 'browser-display',
             remoteControlCapable: Boolean(msg.remoteControlCapable),
@@ -639,8 +1988,24 @@ async function startServer(): Promise<void> {
             width: 0,
             height: 0,
             createdAt: Date.now(),
+            ownerUserId: authedUser?.id ?? null,
+            anonIpKey: meta.ipKey,
+            tier: 'free',
+            lockedFeatures: [...FREE_LOCKED_FEATURES],
+            maxFps: cfg.freeMaxFps,
+            maxViewers: 1,
+            sessionSecondsUsed: 0,
+            sessionLimitSec: cfg.freeSessionLimitSec,
+            dailyRemainingBaseSec: cfg.freeDailyLimitSec,
+            packSecondsBase: 0,
+            packBytesBase: 0,
+            pendingUsageSec: 0,
+            pendingUsageBytes: 0,
+            lastVideoFrameSentAt: 0,
+            tickCounter: 0,
           };
           rooms.set(cleanId, room);
+          recordAudit('relay', 'room:created', `Relay room "${cleanId}" created (${msg.role})`);
         }
 
         if (msg.role === 'host') {
@@ -652,8 +2017,9 @@ async function startServer(): Promise<void> {
             });
             room.host.ws.close(4001, 'Host replaced');
           }
-          room.pin = (msg.pin ?? '').trim();
           room.host = meta;
+          room.hostUserId = authedUser?.id ?? null;
+          room.anonIpKey = meta.ipKey;
           room.hostLabel = msg.hostLabel?.trim() || room.hostLabel;
           room.hostKind = msg.hostKind ?? room.hostKind;
           room.remoteControlCapable =
@@ -667,6 +2033,10 @@ async function startServer(): Promise<void> {
           if (typeof msg.activeMonitorIndex === 'number') {
             room.activeMonitorIndex = msg.activeMonitorIndex;
           }
+
+          // Refresh entitlement before deciding PIN allowance
+          await refreshRoomEntitlement(room);
+          room.pin = room.tier === 'free' ? '' : (msg.pin ?? '').trim();
         } else {
           if (room.pin.length > 0 && (msg.pin ?? '').trim() !== room.pin) {
             sendJson(ws, {
@@ -677,6 +2047,30 @@ async function startServer(): Promise<void> {
             return;
           }
           room.viewers.set(meta.id, meta);
+          await refreshRoomEntitlement(room);
+
+          if (room.viewers.size > room.maxViewers) {
+            room.viewers.delete(meta.id);
+            await refreshRoomEntitlement(room);
+            sendJson(ws, {
+              type: 'session:error',
+              code: 'VIEWER_LIMIT_REACHED',
+              message: `Free Cloud Relay allows ${room.maxViewers} viewer per session. Upgrade to Pro or buy a Top-Up Pack for multi-viewer access.`,
+            });
+            return;
+          }
+
+          if (room.tier === 'free' && (room.dailyRemainingBaseSec ?? 0) <= 0) {
+            room.viewers.delete(meta.id);
+            await refreshRoomEntitlement(room);
+            sendJson(ws, {
+              type: 'session:error',
+              code: 'QUOTA_EXCEEDED',
+              message:
+                'Free Cloud Relay daily limit reached. Upgrade to Pro, add a Top-Up Pack, or switch to Direct LAN mode.',
+            });
+            return;
+          }
         }
 
         meta.sessionId = cleanId;
@@ -697,6 +2091,7 @@ async function startServer(): Promise<void> {
           audioOnly: room.audioOnly,
           monitors: room.monitors,
           activeMonitorIndex: room.activeMonitorIndex,
+          quota: buildRoomQuota(room),
         });
 
         broadcastRoomState(room);
@@ -737,10 +2132,34 @@ async function startServer(): Promise<void> {
         msg.type === 'host:processes-request' ||
         msg.type === 'host:process-kill' ||
         msg.type === 'host:devices-request' ||
+        msg.type === 'host:files-list-request' ||
+        msg.type === 'host:file-download-request' ||
         msg.type === 'host:webcam' ||
         msg.type === 'host:schedule'
       ) {
         if (meta.role !== 'viewer' || !room.host) return;
+
+        if (room.tier === 'free') {
+          let blockedFeature: string | null = null;
+          if (msg.type === 'audio:toggle' && msg.enabled) blockedFeature = 'System Audio';
+          else if (msg.type === 'host:webcam' && msg.action !== 'stop') blockedFeature = 'Remote Webcam';
+          else if (msg.type === 'monitor:select') blockedFeature = 'Multi-Monitor Switch';
+          else if (msg.type === 'host:process-kill') blockedFeature = 'Process Termination';
+          else if (msg.type === 'host:schedule' && msg.action !== 'power:abort')
+            blockedFeature = 'Time Interval Scheduler';
+          else if (msg.type === 'host:command') blockedFeature = 'Funny / OS API FX';
+          else if (msg.type === 'host:prank') blockedFeature = 'Pranks';
+
+          if (blockedFeature) {
+            sendJson(ws, {
+              type: 'session:error',
+              code: 'PRO_FEATURE_LOCKED',
+              message: `${blockedFeature} requires Pro Monthly or a Top-Up Pack on Cloud Relay (or use Direct LAN for free).`,
+            });
+            return;
+          }
+        }
+
         if (msg.type === 'input:pointer' || msg.type === 'input:key') {
           room.inputEventsRelayed += 1;
         }
@@ -748,6 +2167,28 @@ async function startServer(): Promise<void> {
           ...msg,
           viewerId: meta.id,
         });
+        return;
+      }
+
+      if (
+        (msg.type === 'host:files-list' || msg.type === 'host:file-download') &&
+        meta.role === 'host'
+      ) {
+        if (msg.type === 'host:file-download' && msg.dataBase64) {
+          const approxBytes = Math.floor((msg.dataBase64.length * 3) / 4);
+          room.bytesRelayed += approxBytes;
+          if (room.viewers.size > 0) {
+            room.pendingUsageBytes += approxBytes;
+          }
+        }
+        const targetViewer = msg.viewerId ? room.viewers.get(msg.viewerId) : undefined;
+        if (targetViewer) {
+          sendJson(targetViewer.ws, msg);
+        } else {
+          for (const viewer of room.viewers.values()) {
+            sendJson(viewer.ws, msg);
+          }
+        }
         return;
       }
 
@@ -810,26 +2251,51 @@ async function startServer(): Promise<void> {
     });
 
     ws.on('close', () => {
-      detachClient(meta);
+      void detachClient(meta);
     });
 
     ws.on('error', () => {
-      detachClient(meta);
+      void detachClient(meta);
     });
   });
 
   const isProd = process.env.NODE_ENV === 'production';
   if (!isProd) {
     const { createServer: createViteServer } = await import('vite');
+    const hmrDisabled = process.env.DISABLE_HMR === 'true';
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        ws: { server, path: '/vite-hmr' },
+        ...(hmrDisabled ? { hmr: false } : {}),
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(__dirname, 'dist');
-    app.use(express.static(distDir));
+    app.use(
+      express.static(distDir, {
+        etag: true,
+        setHeaders: (res, filePath) => {
+          const normalized = filePath.replace(/\\/g, '/');
+          if (
+            normalized.endsWith('/index.html') ||
+            normalized.endsWith('/sw.js') ||
+            normalized.endsWith('/registerSW.js') ||
+            normalized.endsWith('/manifest.webmanifest')
+          ) {
+            res.setHeader('Cache-Control', 'no-cache, must-revalidate');
+          } else if (normalized.includes('/assets/')) {
+            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          } else {
+            res.setHeader('Cache-Control', 'public, max-age=86400');
+          }
+        },
+      }),
+    );
     app.get('*', (_req, res) => {
+      res.setHeader('Cache-Control', 'no-cache, must-revalidate');
       res.sendFile(path.join(distDir, 'index.html'));
     });
   }
