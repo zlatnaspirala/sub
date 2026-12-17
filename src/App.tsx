@@ -339,7 +339,7 @@ function AppShell() {
         )}
         <div className="mx-auto flex max-w-[1440px] flex-col sm:flex-row">
           <div className="border-b sm:border-b-0 sm:border-r border-[#7f8794] px-3 py-1.5 font-mono text-zinc-300 shrink-0">
-            sub v1.0.0
+            sub v1.1.0
           </div>
           <div className="flex-1 border-b sm:border-b-0 sm:border-r border-[#7f8794] px-3 py-1.5 font-mono text-zinc-300">
             magic remote controlling of machine

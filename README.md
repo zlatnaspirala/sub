@@ -1,4 +1,4 @@
-# sub v1.0.0 — Magic Remote Controlling of Machine
+# sub v1.1.0 — Magic Remote Controlling of Machine
 
 Full-screen remote desktop, hardware commands, system audio, and OS mouse/keyboard control built with **Node.js + Client JS**, supporting direct LAN connections, strict-NAT outbound WebSocket bridging, multi-monitor switching, and WebRTC signaling.
 

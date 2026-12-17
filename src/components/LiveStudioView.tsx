@@ -36,12 +36,15 @@ import {
   Play,
   Plus,
   Power,
+  Radiation,
   RefreshCw,
   RotateCcw,
   RotateCw,
   Search,
   ShieldCheck,
+  Skull,
   Smile,
+  Sparkles,
   Speaker,
   Square,
   Timer,
@@ -54,6 +57,14 @@ import {
   Webcam,
 } from 'lucide-react';
 import { AGENT_TEMPLATES } from '../data/architectures.ts';
+import {
+  CC0_GIF_LIBRARY,
+  PrankStageOverlay,
+  type ActivePrankScreen,
+  type Cc0GifId,
+  type FloatingCc0Gif,
+} from './PrankStageOverlay.tsx';
+import { playLocalPrankSound, stopLocalPrankAudio } from '../utils/prankAudioSynth.ts';
 import {
   AUDIO_PACKET_TYPE,
   WEBCAM_PACKET_TYPE,
@@ -88,6 +99,7 @@ type StudioModuleId =
   | 'sessions'
   | 'funny'
   | 'pranks'
+  | 'scaryGifs'
   | 'timers'
   | 'admintask'
   | 'devices'
@@ -236,6 +248,7 @@ export function LiveStudioView({
     sessions: false,
     funny: false,
     pranks: false,
+    scaryGifs: false,
     timers: false,
     admintask: false,
     devices: false,
@@ -255,15 +268,27 @@ export function LiveStudioView({
   const [webcamFrames, setWebcamFrames] = useState(0);
   const [webcamResolution, setWebcamResolution] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
 
-  // Pranks module state
+  // Pranks & CC0 Stage Overlays state
   const [helloText, setHelloText] = useState(
-    '>>> ACCESS GRANTED <<<\nKnock knock, Neo...\nAll your coffee are belong to us.\n— sub v1.0.0',
+    '>>> ACCESS GRANTED <<<\nKnock knock, Neo...\nAll your coffee are belong to us.\n— sub v1.1.0',
   );
   const [helloOpenAfter, setHelloOpenAfter] = useState(true);
   const [bsodCode, setBsodCode] = useState('SUB7_COFFEE_OVERFLOW');
   const [ttsText, setTtsText] = useState('Attention human. Your keyboard now belongs to sub.');
   const [msgBoxText, setMsgBoxText] = useState('Critical coffee shortage detected on this workstation!');
   const [prankUrl, setPrankUrl] = useState('https://www.youtube.com/watch?v=dQw4w9WgXcQ');
+  const [ww3ThreatLevel, setWw3ThreatLevel] = useState('DEFCON 1');
+  const [ww3Headline, setWw3Headline] = useState('WORLD WAR III · STRATEGIC BALLISTIC DEFENSE ALERT');
+  const [ww3CountdownSec, setWw3CountdownSec] = useState(299);
+  const [scaryPreset, setScaryPreset] = useState<'entity' | 'cctv' | 'skull' | 'terminal'>('entity');
+  const [scaryMessage, setScaryMessage] = useState('DO NOT TURN AROUND');
+  const [scaryDelaySec, setScaryDelaySec] = useState<0 | 5>(0);
+  const [scaryTrapPending, setScaryTrapPending] = useState(false);
+  const [activePrankScreen, setActivePrankScreen] = useState<ActivePrankScreen>(null);
+  const [floatingCc0Gifs, setFloatingCc0Gifs] = useState<FloatingCc0Gif[]>([]);
+  const [mirrorPranksOnStage, setMirrorPranksOnStage] = useState(true);
+  const [localSoundPreview, setLocalSoundPreview] = useState(true);
+  const scaryTrapTimerRef = useRef<number | null>(null);
 
   // Time Interval scheduler state
   const [scheduleValue, setScheduleValue] = useState(60);
@@ -1430,21 +1455,202 @@ export function LiveStudioView({
     setWinApiFeedback({ ok: true, text: `Sent ${command}...` });
   }, [hostConnected]);
 
+  useEffect(() => {
+    return () => {
+      if (scaryTrapTimerRef.current !== null) {
+        window.clearTimeout(scaryTrapTimerRef.current);
+      }
+      stopLocalPrankAudio();
+    };
+  }, []);
+
+  const applyStagePrankVisual = useCallback(
+    (payload: Omit<HostPrankMessage, 'type'>) => {
+      if (payload.action === 'prank:overlay-close' || payload.action === 'prank:bsod-close') {
+        setActivePrankScreen(null);
+        setFloatingCc0Gifs([]);
+        stopLocalPrankAudio();
+        if (scaryTrapTimerRef.current !== null) {
+          window.clearTimeout(scaryTrapTimerRef.current);
+          scaryTrapTimerRef.current = null;
+        }
+        setScaryTrapPending(false);
+        return;
+      }
+
+      if (payload.action === 'prank:sound' && payload.soundId && localSoundPreview) {
+        playLocalPrankSound(payload.soundId);
+      }
+
+      if (!mirrorPranksOnStage) return;
+
+      if (payload.action === 'prank:ww3') {
+        setActivePrankScreen({
+          kind: 'ww3',
+          threatLevel: payload.preset || ww3ThreatLevel,
+          headline: payload.text || ww3Headline,
+          countdownSec: payload.countdownSec ?? ww3CountdownSec,
+        });
+        if (localSoundPreview) playLocalPrankSound('nuke-eas');
+      } else if (payload.action === 'prank:scary') {
+        const preset =
+          payload.preset === 'cctv' || payload.preset === 'skull' || payload.preset === 'terminal'
+            ? payload.preset
+            : 'entity';
+        setActivePrankScreen({
+          kind: 'scary',
+          preset,
+          message: payload.text || scaryMessage,
+        });
+        if (localSoundPreview) playLocalPrankSound('horror-screech');
+      } else if (payload.action === 'prank:bsod') {
+        setActivePrankScreen({
+          kind: 'bsod',
+          stopCode: payload.text || bsodCode,
+        });
+        if (localSoundPreview) playLocalPrankSound('error');
+      } else if (payload.action === 'prank:matrix') {
+        setActivePrankScreen({
+          kind: 'matrix',
+          message: payload.text || 'KERNEL ACCESS GRANTED · DUMPING MEMORY',
+        });
+      } else if (payload.action === 'prank:win-update') {
+        setActivePrankScreen({
+          kind: 'win-update',
+          percent: 99,
+        });
+      }
+    },
+    [
+      bsodCode,
+      localSoundPreview,
+      mirrorPranksOnStage,
+      scaryMessage,
+      ww3CountdownSec,
+      ww3Headline,
+      ww3ThreatLevel,
+    ],
+  );
+
   const sendPrank = useCallback(
     (payload: Omit<HostPrankMessage, 'type'>) => {
       const ws = wsRef.current;
+      const isStageVisual =
+        payload.action === 'prank:ww3' ||
+        payload.action === 'prank:scary' ||
+        payload.action === 'prank:bsod' ||
+        payload.action === 'prank:bsod-close' ||
+        payload.action === 'prank:matrix' ||
+        payload.action === 'prank:win-update' ||
+        payload.action === 'prank:overlay-close' ||
+        payload.action === 'prank:sound';
+
+      applyStagePrankVisual(payload);
+
       if (!ws || ws.readyState !== WebSocket.OPEN) {
-        setWinApiFeedback({ ok: false, text: 'Connect to a host PC first.' });
+        if (isStageVisual) {
+          setWinApiFeedback({
+            ok: true,
+            text: `Previewing ${payload.action} on Stage (connect a host PC to execute remotely).`,
+          });
+        } else {
+          setWinApiFeedback({ ok: false, text: 'Connect to a host PC first.' });
+        }
         return;
       }
       if (!hostConnected) {
-        setWinApiFeedback({ ok: false, text: 'No host PC connected to this session yet.' });
+        if (isStageVisual) {
+          setWinApiFeedback({
+            ok: true,
+            text: `Previewing ${payload.action} on Stage (waiting for host PC to join).`,
+          });
+        } else {
+          setWinApiFeedback({ ok: false, text: 'No host PC connected to this session yet.' });
+        }
         return;
       }
       ws.send(JSON.stringify({ type: 'host:prank', ...payload }));
       setWinApiFeedback({ ok: true, text: `Sent ${payload.action}...` });
     },
-    [hostConnected],
+    [applyStagePrankVisual, hostConnected],
+  );
+
+  const spawnCc0Gif = useCallback(
+    (gifId: Cc0GifId) => {
+      const speedX = (Math.random() > 0.5 ? 1 : -1) * (14 + Math.random() * 14);
+      const speedY = (Math.random() > 0.5 ? 1 : -1) * (12 + Math.random() * 14);
+      const item: FloatingCc0Gif = {
+        instanceId: `${gifId}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        gifId,
+        xPct: 8 + Math.random() * 72,
+        yPct: 8 + Math.random() * 68,
+        vx: speedX,
+        vy: speedY,
+        sizePx: gifId === 'nuclear-mushroom' || gifId === 'haunted-skull' ? 116 : 96,
+      };
+      setFloatingCc0Gifs((prev) => [...prev.slice(-17), item]);
+
+      if (gifId === 'nuclear-mushroom' || gifId === 'defcon-radar') {
+        if (localSoundPreview) playLocalPrankSound('geiger');
+      } else if (gifId === 'haunted-skull' || gifId === 'watching-eye' || gifId === 'static-glitch') {
+        if (localSoundPreview) playLocalPrankSound('error');
+      }
+
+      const ws = wsRef.current;
+      if (ws && ws.readyState === WebSocket.OPEN && hostConnected) {
+        ws.send(JSON.stringify({ type: 'host:prank', action: 'prank:cc0-gif', gifId }));
+      }
+      setWinApiFeedback({ ok: true, text: `Spawned CC0 GIF "${gifId}" on Stage.` });
+    },
+    [hostConnected, localSoundPreview],
+  );
+
+  const spawnCc0Swarm = useCallback(() => {
+    CC0_GIF_LIBRARY.forEach((asset) => {
+      const speedX = (Math.random() > 0.5 ? 1 : -1) * (16 + Math.random() * 18);
+      const speedY = (Math.random() > 0.5 ? 1 : -1) * (14 + Math.random() * 18);
+      setFloatingCc0Gifs((prev) => [
+        ...prev.slice(-14),
+        {
+          instanceId: `${asset.id}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          gifId: asset.id,
+          xPct: 6 + Math.random() * 75,
+          yPct: 6 + Math.random() * 70,
+          vx: speedX,
+          vy: speedY,
+          sizePx: 96,
+        },
+      ]);
+    });
+    if (localSoundPreview) playLocalPrankSound('siren');
+    setWinApiFeedback({ ok: true, text: 'Spawned 6 bouncing CC0 animated GIF sprites on Stage!' });
+  }, [localSoundPreview]);
+
+  const dismissAllPranks = useCallback(() => {
+    sendPrank({ action: 'prank:overlay-close' });
+  }, [sendPrank]);
+
+  const triggerScaryPrank = useCallback(
+    (presetOverride?: 'entity' | 'cctv' | 'skull' | 'terminal') => {
+      const chosen = presetOverride ?? scaryPreset;
+      setScaryPreset(chosen);
+      if (scaryTrapTimerRef.current !== null) {
+        window.clearTimeout(scaryTrapTimerRef.current);
+        scaryTrapTimerRef.current = null;
+      }
+      if (scaryDelaySec > 0) {
+        setScaryTrapPending(true);
+        setWinApiFeedback({ ok: true, text: `Scary Jumpscare (${chosen}) armed — fires in ${scaryDelaySec}s!` });
+        scaryTrapTimerRef.current = window.setTimeout(() => {
+          scaryTrapTimerRef.current = null;
+          setScaryTrapPending(false);
+          sendPrank({ action: 'prank:scary', preset: chosen, text: scaryMessage });
+        }, scaryDelaySec * 1000);
+        return;
+      }
+      sendPrank({ action: 'prank:scary', preset: chosen, text: scaryMessage });
+    },
+    [scaryDelaySec, scaryMessage, scaryPreset, sendPrank],
   );
 
   // Global keyboard event listener for true remote keyboard control (keydown/keyup)
@@ -2449,6 +2655,15 @@ export function LiveStudioView({
                   </div>
                 )
               )}
+
+              <PrankStageOverlay
+                screen={activePrankScreen}
+                floatingGifs={floatingCc0Gifs}
+                onDismissAll={dismissAllPranks}
+                onRemoveGif={(instanceId) =>
+                  setFloatingCc0Gifs((prev) => prev.filter((item) => item.instanceId !== instanceId))
+                }
+              />
             </div>
           </div>
         </div>
@@ -2624,7 +2839,7 @@ export function LiveStudioView({
                 </div>
                 <div className="flex items-center gap-2 shrink-0">
                   <span className="font-mono text-[11px] text-[#7dd3fc]">
-                    {isCloudFreeLocked('pranks') ? 'PRO · ' : ''}hello.txt · Sound · BSOD
+                    {isCloudFreeLocked('pranks') ? 'PRO · ' : ''}WW3 · BSOD · Sound
                   </span>
                   {openPanels.pranks ? <Minus className="h-3.5 w-3.5 text-white" /> : <Plus className="h-3.5 w-3.5 text-white" />}
                 </div>
@@ -2632,8 +2847,147 @@ export function LiveStudioView({
 
               {openPanels.pranks && (
                 <div className="bg-black p-3 space-y-3">
+                  {/* Stage / Audio Preview Controls */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 sub7-well px-2.5 py-1.5">
+                    <label className="inline-flex items-center gap-1.5 text-[11px] text-zinc-200 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={mirrorPranksOnStage}
+                        onChange={(e) => setMirrorPranksOnStage(e.target.checked)}
+                        className="accent-[#737dff]"
+                      />
+                      <span>Show on Stage</span>
+                    </label>
+                    <label className="inline-flex items-center gap-1.5 text-[11px] text-zinc-200 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={localSoundPreview}
+                        onChange={(e) => setLocalSoundPreview(e.target.checked)}
+                        className="accent-[#737dff]"
+                      />
+                      <span>Play Sound FX</span>
+                    </label>
+                    {(activePrankScreen || floatingCc0Gifs.length > 0) && (
+                      <button
+                        type="button"
+                        onClick={dismissAllPranks}
+                        className="sub7-btn px-2 py-0.5 text-[10px] font-semibold text-rose-300 border-rose-500 cursor-pointer"
+                      >
+                        Dismiss All
+                      </button>
+                    )}
+                  </div>
+
+                  {/* World War III Nuclear Defense Fake Screen */}
+                  <div className="border-t border-[#0284c7]/40 pt-2 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1 text-[10px] font-mono uppercase text-rose-400 font-semibold">
+                        <Radiation className="h-3 w-3" />
+                        <span>WW3 Nuclear Defense Screen</span>
+                      </span>
+                      <div className="flex items-center gap-1">
+                        {(['DEFCON 1', 'ICBM SALVO', 'FALLOUT'] as const).map((lvl) => (
+                          <button
+                            key={lvl}
+                            type="button"
+                            onClick={() => setWw3ThreatLevel(lvl)}
+                            className={`px-1.5 py-0.5 font-mono text-[9px] cursor-pointer ${
+                              ww3ThreatLevel === lvl ? 'sub7-btn-active' : 'sub7-btn'
+                            }`}
+                          >
+                            {lvl}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <input
+                      type="text"
+                      value={ww3Headline}
+                      onChange={(e) => setWw3Headline(e.target.value)}
+                      placeholder="Emergency headline..."
+                      className="sub7-well w-full px-2 py-1 font-mono text-[11px] text-white focus:border-rose-500 focus:outline-none"
+                    />
+
+                    <div className="flex items-center gap-1.5">
+                      <label htmlFor="ww3-timer" className="font-mono text-[10px] text-zinc-400 shrink-0">
+                        T-Sec:
+                      </label>
+                      <input
+                        id="ww3-timer"
+                        type="number"
+                        min={15}
+                        max={900}
+                        value={ww3CountdownSec}
+                        onChange={(e) => setWw3CountdownSec(Math.max(15, Math.min(900, Number(e.target.value) || 299)))}
+                        className="sub7-well w-16 px-1.5 py-1 font-mono text-xs text-white tabular-nums focus:border-[#737dff] focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        onClick={() =>
+                          sendPrank({
+                            action: 'prank:ww3',
+                            preset: ww3ThreatLevel,
+                            text: ww3Headline,
+                            countdownSec: ww3CountdownSec,
+                          })
+                        }
+                        className="sub7-btn-active flex-1 inline-flex items-center justify-center gap-1.5 border-rose-500 bg-rose-900/70 hover:bg-rose-800 px-2.5 py-1.5 text-xs font-semibold text-white cursor-pointer"
+                      >
+                        <Radiation className="h-3.5 w-3.5 text-amber-300" />
+                        <span>Launch WW3 Alert</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Fake BSOD / Matrix / Windows Update */}
+                  <div className="border-t border-[#0284c7]/40 pt-2 space-y-1.5">
+                    <div className="text-[10px] font-mono uppercase text-[#7dd3fc]">
+                      Fake System Takeover Screens (Esc Exits)
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="text"
+                        value={bsodCode}
+                        onChange={(e) => setBsodCode(e.target.value)}
+                        placeholder="STOP_CODE"
+                        className="sub7-well min-w-0 flex-1 px-2 py-1 font-mono text-xs text-white focus:border-[#737dff] focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => sendPrank({ action: 'prank:bsod', text: bsodCode })}
+                        className="sub7-btn-active px-2.5 py-1 text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        Trigger BSOD
+                      </button>
+                    </div>
+                    <div className="grid grid-cols-3 gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => sendPrank({ action: 'prank:matrix', text: 'ROOT SHELL · DUMPING RAM' })}
+                        className="sub7-nav-btn px-2 py-1.5 font-mono text-[11px] cursor-pointer"
+                      >
+                        Matrix Hack
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => sendPrank({ action: 'prank:win-update' })}
+                        className="sub7-nav-btn px-2 py-1.5 font-mono text-[11px] cursor-pointer"
+                      >
+                        Win11 99%
+                      </button>
+                      <button
+                        type="button"
+                        onClick={dismissAllPranks}
+                        className="sub7-btn px-2 py-1.5 font-mono text-[11px] text-zinc-200 cursor-pointer"
+                      >
+                        Clear Screen
+                      </button>
+                    </div>
+                  </div>
+
                   {/* Desktop hello.txt */}
-                  <div className="space-y-1.5">
+                  <div className="border-t border-[#0284c7]/40 pt-2 space-y-1.5">
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-[10px] font-mono uppercase text-[#7dd3fc]">Desktop hello.txt</span>
                       <div className="flex items-center gap-1">
@@ -2682,16 +3036,19 @@ export function LiveStudioView({
                     </div>
                   </div>
 
-                  {/* Joke Sounds on Remote Host */}
+                  {/* Joke, Nuclear & Horror Sounds */}
                   <div className="border-t border-[#0284c7]/40 pt-2 space-y-1.5">
                     <div className="text-[10px] font-mono uppercase text-[#7dd3fc]">
-                      Joke Sounds (Host Speakers WAV Synth)
+                      Audio FX (Nuclear · Horror · Classic)
                     </div>
-                    <div className="grid grid-cols-3 gap-1.5">
+                    <div className="grid grid-cols-2 gap-1.5">
                       {([
+                        ['nuke-eas', 'Nuclear EAS'],
+                        ['horror-screech', 'Horror Screech'],
+                        ['geiger', 'Geiger Counter'],
+                        ['siren', 'Red Siren'],
                         ['fanfare', 'Fanfare'],
                         ['error', 'XP Error'],
-                        ['siren', 'Red Siren'],
                         ['modem', '56k Modem'],
                         ['trombone', 'Sad Horn'],
                       ] as const).map(([id, label]) => (
@@ -2708,43 +3065,12 @@ export function LiveStudioView({
                     </div>
                   </div>
 
-                  {/* Fake BSOD Error */}
-                  <div className="border-t border-[#0284c7]/40 pt-2 space-y-1.5">
-                    <div className="text-[10px] font-mono uppercase text-[#7dd3fc]">
-                      Fake Blue Screen Error (Esc / Click Exits)
-                    </div>
-                    <div className="flex items-center gap-1.5">
-                      <input
-                        type="text"
-                        value={bsodCode}
-                        onChange={(e) => setBsodCode(e.target.value)}
-                        placeholder="STOP_CODE"
-                        className="sub7-well min-w-0 flex-1 px-2 py-1 font-mono text-xs text-white focus:border-[#737dff] focus:outline-none"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => sendPrank({ action: 'prank:bsod', text: bsodCode })}
-                        className="sub7-btn-active px-2.5 py-1 text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
-                      >
-                        Trigger BSOD
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => sendPrank({ action: 'prank:bsod-close' })}
-                        className="sub7-btn px-2 py-1 text-xs text-zinc-200 whitespace-nowrap shrink-0 cursor-pointer"
-                      >
-                        Dismiss
-                      </button>
-                    </div>
-                  </div>
-
                   {/* Interesting OS APIs: TTS Speech, MessageBoxW, SwapMouseButton, Open URL */}
                   <div className="border-t border-[#0284c7]/40 pt-2 space-y-2">
                     <div className="text-[10px] font-mono uppercase text-[#7dd3fc]">
                       Interesting OS APIs
                     </div>
 
-                    {/* Speech Synthesis (SAPI.SpVoice / say / espeak) */}
                     <div className="flex items-center gap-1.5">
                       <input
                         type="text"
@@ -2764,7 +3090,6 @@ export function LiveStudioView({
                       </button>
                     </div>
 
-                    {/* Win32 MessageBox / OS Alert */}
                     <div className="flex items-center gap-1.5">
                       <input
                         type="text"
@@ -2784,7 +3109,6 @@ export function LiveStudioView({
                       </button>
                     </div>
 
-                    {/* Open URL */}
                     <div className="flex items-center gap-1.5">
                       <input
                         type="text"
@@ -2804,7 +3128,6 @@ export function LiveStudioView({
                       </button>
                     </div>
 
-                    {/* SwapMouseButton */}
                     <div className="grid grid-cols-2 gap-1.5">
                       <button
                         type="button"
@@ -2838,6 +3161,158 @@ export function LiveStudioView({
                       {winApiFeedback.text}
                     </div>
                   )}
+                </div>
+              )}
+            </div>
+
+            {/* 2B. Scary Jumpscares & CC0 Animated GIF Deck */}
+            <div className="sub7-panel overflow-hidden">
+              <div
+                role="button"
+                tabIndex={0}
+                aria-expanded={openPanels.scaryGifs}
+                onClick={() => togglePanel('scaryGifs')}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    togglePanel('scaryGifs');
+                  }
+                }}
+                className="sub7-titlebar flex items-center justify-between gap-2 px-3 py-2 cursor-pointer select-none"
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <Skull className="h-4 w-4 text-rose-400 shrink-0" />
+                  <h2 className="text-sm font-semibold text-white truncate">Scary &amp; CC0 GIFs</h2>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <span className="font-mono text-[11px] text-[#7dd3fc]">
+                    {floatingCc0Gifs.length > 0 ? `${floatingCc0Gifs.length} Live · ` : ''}Horror · CC0 1.0
+                  </span>
+                  {openPanels.scaryGifs ? <Minus className="h-3.5 w-3.5 text-white" /> : <Plus className="h-3.5 w-3.5 text-white" />}
+                </div>
+              </div>
+
+              {openPanels.scaryGifs && (
+                <div className="bg-black p-3 space-y-3">
+                  {/* Scary Jumpscare Modes */}
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[10px] font-mono uppercase text-rose-400 font-semibold">
+                        Scary Horror Modes
+                      </span>
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => setScaryDelaySec(0)}
+                          className={`px-1.5 py-0.5 font-mono text-[10px] cursor-pointer ${
+                            scaryDelaySec === 0 ? 'sub7-btn-active' : 'sub7-btn'
+                          }`}
+                        >
+                          Instant
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setScaryDelaySec(5)}
+                          className={`px-1.5 py-0.5 font-mono text-[10px] cursor-pointer ${
+                            scaryDelaySec === 5 ? 'sub7-btn-active' : 'sub7-btn'
+                          }`}
+                        >
+                          5s Trap
+                        </button>
+                      </div>
+                    </div>
+
+                    <input
+                      type="text"
+                      value={scaryMessage}
+                      onChange={(e) => setScaryMessage(e.target.value)}
+                      placeholder="Scary caption..."
+                      className="sub7-well w-full px-2 py-1 font-mono text-[11px] text-white focus:border-rose-500 focus:outline-none"
+                    />
+
+                    <div className="grid grid-cols-2 gap-1.5">
+                      {([
+                        ['entity', 'Hallway Entity'],
+                        ['cctv', 'CCTV Cam 04'],
+                        ['skull', 'Haunted Skull'],
+                        ['terminal', 'Possessed Shell'],
+                      ] as const).map(([presetId, label]) => (
+                        <button
+                          key={presetId}
+                          type="button"
+                          onClick={() => triggerScaryPrank(presetId)}
+                          className={`inline-flex items-center justify-center gap-1.5 px-2 py-1.5 text-xs cursor-pointer ${
+                            scaryPreset === presetId && activePrankScreen?.kind === 'scary'
+                              ? 'sub7-btn-active border-rose-500'
+                              : 'sub7-nav-btn text-rose-300 border-rose-800/80 hover:border-rose-500'
+                          }`}
+                        >
+                          <Skull className="h-3.5 w-3.5 shrink-0" />
+                          <span className="truncate">{label}</span>
+                        </button>
+                      ))}
+                    </div>
+
+                    {scaryTrapPending && (
+                      <div className="sub7-well border-amber-400 px-2.5 py-1 font-mono text-[11px] text-amber-200">
+                        5s Jumpscare Trap armed — waiting to strike...
+                      </div>
+                    )}
+                  </div>
+
+                  {/* CC0 Public Domain Animated GIF Spawner */}
+                  <div className="border-t border-[#0284c7]/40 pt-2.5 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[10px] font-mono uppercase text-[#7dd3fc]">
+                        CC0 1.0 Public Domain GIF Deck
+                      </span>
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={spawnCc0Swarm}
+                          className="sub7-btn-active inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-semibold cursor-pointer"
+                        >
+                          <Sparkles className="h-3 w-3" />
+                          <span>Swarm ×6</span>
+                        </button>
+                        {floatingCc0Gifs.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => setFloatingCc0Gifs([])}
+                            className="sub7-btn px-2 py-0.5 text-[10px] text-zinc-200 cursor-pointer"
+                          >
+                            Clear ({floatingCc0Gifs.length})
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-1.5">
+                      {CC0_GIF_LIBRARY.map((asset) => (
+                        <button
+                          key={asset.id}
+                          type="button"
+                          onClick={() => spawnCc0Gif(asset.id)}
+                          title={`${asset.label} · ${asset.license} · Click to bounce on Stage`}
+                          className="sub7-well p-1.5 flex flex-col items-center gap-1 hover:border-[#38bdf8] cursor-pointer group"
+                        >
+                          <img
+                            src={asset.src}
+                            alt={asset.label}
+                            referrerPolicy="no-referrer"
+                            className="h-12 w-12 object-contain bg-black"
+                          />
+                          <span className="w-full truncate text-center font-mono text-[10px] text-zinc-200 group-hover:text-[#7dd3fc]">
+                            {asset.label}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+
+                    <p className="font-mono text-[10px] text-zinc-400">
+                      Self-hosted CC0 1.0 animated GIFs · Click any sprite to bounce across the screen, click a floating sprite to pop it.
+                    </p>
+                  </div>
                 </div>
               )}
             </div>

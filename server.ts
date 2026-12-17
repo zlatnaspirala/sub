@@ -302,7 +302,7 @@ function createDirectSandboxFileSystem(publicDir: string) {
       JSON.stringify(
         {
           app: 'sub',
-          version: '1.0.0',
+          version: '1.1.0',
           transport: 'websocket-chunked',
           chunkBytes: CHUNK_BYTES,
           maxDownloadMb: 50,
@@ -2039,11 +2039,12 @@ async function startServer(): Promise<void> {
           detail: `Loopback preview "${msg.command}" applied (OS Win32 calls run on host PC agents).`,
         });
       } else if (msg.type === 'host:prank') {
+        const tag = msg.soundId || msg.gifId || msg.preset || '';
         sendJson(ws, {
           type: 'host:command-result',
           command: msg.action,
           ok: true,
-          detail: `Loopback sandbox received "${msg.action}"${msg.soundId ? ` (${msg.soundId})` : ''}. Full OS execution runs on desktop-host / agent-nat.`,
+          detail: `Loopback stage rendered "${msg.action}"${tag ? ` (${tag})` : ''}. Full target-PC execution runs on desktop-host / agent-nat.`,
         });
       } else if (msg.type === 'host:devices-request') {
         const devices: RemoteDeviceInfo[] = [];

@@ -6,7 +6,7 @@ interface FeasibilityViewProps {
   onNavigate: (tab: 'studio' | 'agents' | 'pipeline') => void;
 }
 
-const APP_VERSION = '1.0.0';
+const APP_VERSION = '1.1.0';
 const PRIVACY_POLICY_URL = 'https://maximumroulette.com/private-policy.html';
 
 export function FeasibilityView({ onNavigate }: FeasibilityViewProps) {

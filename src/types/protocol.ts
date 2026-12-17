@@ -119,13 +119,27 @@ export type PrankActionId =
   | 'prank:sound'
   | 'prank:bsod'
   | 'prank:bsod-close'
+  | 'prank:ww3'
+  | 'prank:scary'
+  | 'prank:cc0-gif'
+  | 'prank:matrix'
+  | 'prank:win-update'
+  | 'prank:overlay-close'
   | 'prank:tts'
   | 'prank:msgbox'
   | 'prank:swap-mouse'
   | 'prank:restore-mouse'
   | 'prank:open-url';
 
-export type PrankSoundId = 'fanfare' | 'error' | 'siren' | 'modem' | 'trombone';
+export type PrankSoundId =
+  | 'fanfare'
+  | 'error'
+  | 'siren'
+  | 'modem'
+  | 'trombone'
+  | 'nuke-eas'
+  | 'horror-screech'
+  | 'geiger';
 
 export interface HostPrankMessage {
   type: 'host:prank';
@@ -133,6 +147,10 @@ export interface HostPrankMessage {
   text?: string;
   title?: string;
   soundId?: PrankSoundId;
+  preset?: string;
+  gifId?: string;
+  countdownSec?: number;
+  delaySec?: number;
   openFile?: boolean;
   viewerId?: string;
 }

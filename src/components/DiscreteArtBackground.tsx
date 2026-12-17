@@ -90,7 +90,15 @@ export function DiscreteArtBackground() {
     };
 
     const renderStaticLayer = () => {
-      if (!staticCtx) return;
+      if (
+        !staticCtx ||
+        width <= 0 ||
+        height <= 0 ||
+        staticCanvas.width <= 0 ||
+        staticCanvas.height <= 0
+      ) {
+        return;
+      }
 
       staticCtx.fillStyle = '#000000';
       staticCtx.fillRect(0, 0, width, height);
@@ -190,6 +198,16 @@ export function DiscreteArtBackground() {
     };
 
     const drawFrame = () => {
+      if (
+        width <= 0 ||
+        height <= 0 ||
+        canvas.width <= 0 ||
+        canvas.height <= 0 ||
+        staticCanvas.width <= 0 ||
+        staticCanvas.height <= 0
+      ) {
+        return;
+      }
       ctx.drawImage(staticCanvas, 0, 0, width, height);
 
       for (const w of walkers) {
@@ -238,33 +256,28 @@ export function DiscreteArtBackground() {
       }
     };
 
-    const renderFrame = (now: number) => {
-      if (!lastTime) lastTime = now;
-      const dtSec = Math.min(0.05, Math.max(0, (now - lastTime) / 1000));
-      lastTime = now;
-
-      if (!prefersReducedMotion) {
-        advanceWalkers(dtSec);
-        drawFrame();
-        rafId = window.requestAnimationFrame(renderFrame);
-      }
-    };
-
     const resize = () => {
       dpr = Math.min(2, window.devicePixelRatio || 1);
-      width = window.innerWidth;
-      height = window.innerHeight;
+      const nextWidth = Math.floor(window.innerWidth || document.documentElement.clientWidth || 0);
+      const nextHeight = Math.floor(window.innerHeight || document.documentElement.clientHeight || 0);
+      if (nextWidth <= 0 || nextHeight <= 0) {
+        width = 0;
+        height = 0;
+        return;
+      }
+      width = nextWidth;
+      height = nextHeight;
       cols = Math.ceil(width / CELL);
       rows = Math.ceil(height / CELL);
 
-      canvas.width = Math.floor(width * dpr);
-      canvas.height = Math.floor(height * dpr);
+      canvas.width = Math.max(1, Math.floor(width * dpr));
+      canvas.height = Math.max(1, Math.floor(height * dpr));
       canvas.style.width = `${width}px`;
       canvas.style.height = `${height}px`;
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-      staticCanvas.width = Math.floor(width * dpr);
-      staticCanvas.height = Math.floor(height * dpr);
+      staticCanvas.width = Math.max(1, Math.floor(width * dpr));
+      staticCanvas.height = Math.max(1, Math.floor(height * dpr));
       if (staticCtx) {
         staticCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
       }
@@ -274,14 +287,39 @@ export function DiscreteArtBackground() {
       drawFrame();
     };
 
+    const renderFrame = (now: number) => {
+      if (!lastTime) lastTime = now;
+      const dtSec = Math.min(0.05, Math.max(0, (now - lastTime) / 1000));
+      lastTime = now;
+
+      if (width <= 0 || height <= 0) {
+        resize();
+      }
+
+      if (!prefersReducedMotion) {
+        if (width > 0 && height > 0) {
+          advanceWalkers(dtSec);
+          drawFrame();
+        }
+        rafId = window.requestAnimationFrame(renderFrame);
+      }
+    };
+
     resize();
     window.addEventListener('resize', resize);
+    const ro =
+      typeof ResizeObserver !== 'undefined' && document.documentElement
+        ? new ResizeObserver(() => resize())
+        : null;
+    ro?.observe(document.documentElement);
+
     if (!prefersReducedMotion) {
       rafId = window.requestAnimationFrame(renderFrame);
     }
 
     return () => {
       window.removeEventListener('resize', resize);
+      ro?.disconnect();
       if (rafId) window.cancelAnimationFrame(rafId);
     };
   }, []);

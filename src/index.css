@@ -157,3 +157,23 @@
 .sub7-chromatic-fx {
   animation: sub7Chromatic 1.8s linear infinite;
 }
+
+@keyframes sub7ScaryShake {
+  0% { transform: translate3d(0, 0, 0) scale(1.01); }
+  25% { transform: translate3d(-4px, 3px, 0) scale(1.03); }
+  50% { transform: translate3d(4px, -3px, 0) scale(1.02); }
+  75% { transform: translate3d(-3px, -2px, 0) scale(1.03); }
+  100% { transform: translate3d(0, 0, 0) scale(1.01); }
+}
+
+.sub7-scary-shake {
+  animation: sub7ScaryShake 0.22s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sub7-chromatic-fx,
+  .sub7-scary-shake {
+    animation: none;
+  }
+}
+

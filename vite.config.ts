@@ -10,9 +10,9 @@ function getAppVersion(): string {
     const pkg = JSON.parse(fs.readFileSync(path.resolve(__dirname, 'package.json'), 'utf8')) as {
       version?: string;
     };
-    return pkg.version || '1.0.0';
+    return pkg.version || '1.1.0';
   } catch {
-    return '1.0.0';
+    return '1.1.0';
   }
 }
 
