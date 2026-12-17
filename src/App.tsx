@@ -32,7 +32,7 @@ function getInitialRouteState(): {
     return {
       tab: 'feasibility',
       role: 'host',
-      sessionId: 'desk-main',
+      sessionId: '',
       hasExplicitSessionParam: false,
       mode: 'nat-relay',
       isStandaloneClient: false,
@@ -63,7 +63,7 @@ function getInitialRouteState(): {
   const role: PeerRole = roleParam === 'viewer' ? 'viewer' : 'host';
   const trimmedSession = sessionParam?.trim() || '';
   const hasExplicitSessionParam = trimmedSession.length > 0;
-  const sessionId = trimmedSession || 'desk-main';
+  const sessionId = trimmedSession;
   const mode: ConnectionMode = modeParam === 'direct-node' ? 'direct-node' : 'nat-relay';
   const wsUrl = wsParam?.trim() || undefined;
 
@@ -104,7 +104,7 @@ function AppShell() {
       if (user?.defaultSessionId && !initial.hasExplicitSessionParam) {
         setSessionId(user.defaultSessionId);
       } else if (!user && prevUserIdRef.current !== null) {
-        setSessionId(initial.hasExplicitSessionParam ? initial.sessionId : 'desk-main');
+        setSessionId(initial.hasExplicitSessionParam ? initial.sessionId : '');
       }
       prevUserIdRef.current = nextUserId;
     }

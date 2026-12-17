@@ -6,6 +6,8 @@ import {
   Check,
   ChevronRight,
   Download,
+  Eye,
+  EyeOff,
   File,
   FileArchive,
   FileCode,
@@ -16,6 +18,7 @@ import {
   HardDrive,
   Home,
   Loader2,
+  Lock,
   Monitor,
   Play,
   RefreshCw,
@@ -170,11 +173,14 @@ export function RemoteFilesView({
   );
   const [sessionId, setSessionId] = useState(initialSessionId);
   const [pin, setPin] = useState('');
+  const [showPin, setShowPin] = useState(false);
   const [wsState, setWsState] = useState<'disconnected' | 'connecting' | 'connected'>('disconnected');
   const [hostConnected, setHostConnected] = useState(false);
   const [hostLabel, setHostLabel] = useState('Remote PC');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [activeSessions, setActiveSessions] = useState<SessionSummary[]>([]);
+  const sessionInputRef = useRef<HTMLInputElement | null>(null);
+  const pinInputRef = useRef<HTMLInputElement | null>(null);
 
   // File browser state
   const [currentPath, setCurrentPath] = useState('');
@@ -339,6 +345,36 @@ export function RemoteFilesView({
 
   const connectViewer = useCallback(
     (targetMode: ConnectionMode, targetUrlOrSession: string) => {
+      let resolvedRelaySession = '';
+      const cleanPin = pin.trim();
+      if (targetMode === 'nat-relay') {
+        resolvedRelaySession = targetUrlOrSession
+          .trim()
+          .toLowerCase()
+          .replace(/[^a-z0-9-_]/g, '');
+        if (resolvedRelaySession.length < 3) {
+          setErrorMsg('Enter a unique Session Name (3+ characters) before connecting.');
+          sessionInputRef.current?.focus();
+          return;
+        }
+        if (cleanPin.length < 4) {
+          setErrorMsg('Enter your Session PIN (at least 4 characters) to browse remote files.');
+          pinInputRef.current?.focus();
+          return;
+        }
+        setSessionId(resolvedRelaySession);
+        onSessionIdChange(resolvedRelaySession);
+
+        if (
+          token &&
+          user &&
+          resolvedRelaySession.length >= 3 &&
+          resolvedRelaySession !== user.defaultSessionId
+        ) {
+          void saveSessionName(resolvedRelaySession);
+        }
+      }
+
       disconnectWs();
       setErrorMsg(null);
       setListError(null);
@@ -347,25 +383,6 @@ export function RemoteFilesView({
       setCurrentPath('');
       setParentPath(null);
       setWsState('connecting');
-
-      let resolvedRelaySession = '';
-      if (targetMode === 'nat-relay') {
-        resolvedRelaySession =
-          targetUrlOrSession.trim().toLowerCase().replace(/[^a-z0-9-_]/g, '') ||
-          user?.defaultSessionId ||
-          'desk-main';
-        setSessionId(resolvedRelaySession);
-        onSessionIdChange(resolvedRelaySession);
-
-        if (
-          token &&
-          user &&
-          resolvedRelaySession.length >= 2 &&
-          resolvedRelaySession !== user.defaultSessionId
-        ) {
-          void saveSessionName(resolvedRelaySession);
-        }
-      }
 
       const url = targetMode === 'direct-node' ? targetUrlOrSession.trim() : defaultRelayWsUrl;
       let ws: WebSocket;
@@ -430,8 +447,22 @@ export function RemoteFilesView({
         } else if (msg.type === 'host:file-download') {
           handleDownloadChunk(msg as HostFileDownloadChunkMessage);
         } else if (msg.type === 'session:error') {
+          const fatalJoinError =
+            msg.code === 'INVALID_PIN' ||
+            msg.code === 'PIN_REQUIRED' ||
+            msg.code === 'INVALID_SESSION_ID' ||
+            msg.code === 'VIEWER_LIMIT_REACHED' ||
+            msg.code === 'QUOTA_EXCEEDED';
+          if (fatalJoinError) {
+            disconnectWs();
+          }
           setErrorMsg(msg.message);
           setLoadingList(false);
+          if (msg.code === 'INVALID_PIN' || msg.code === 'PIN_REQUIRED') {
+            window.setTimeout(() => pinInputRef.current?.focus(), 30);
+          } else if (msg.code === 'INVALID_SESSION_ID') {
+            window.setTimeout(() => sessionInputRef.current?.focus(), 30);
+          }
         }
       };
 
@@ -463,12 +494,17 @@ export function RemoteFilesView({
     ],
   );
 
+  // Never auto-connect on load: focus PIN (if session is set) or Session Name
   useEffect(() => {
-    if (initialMode === 'direct-node' && initialWsUrl?.trim()) {
-      connectViewer('direct-node', initialWsUrl.trim());
-    } else {
-      connectViewer('nat-relay', initialSessionId);
-    }
+    if (mode !== 'nat-relay') return;
+    const timer = window.setTimeout(() => {
+      if (sessionId.trim().length >= 3) {
+        pinInputRef.current?.focus();
+      } else {
+        sessionInputRef.current?.focus();
+      }
+    }, 50);
+    return () => window.clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -523,7 +559,7 @@ export function RemoteFilesView({
               onClick={() => {
                 setMode('nat-relay');
                 onModeChange?.('nat-relay');
-                connectViewer('nat-relay', sessionId);
+                disconnectWs();
               }}
               className={`min-h-[36px] sm:min-h-0 px-2.5 py-1 text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer ${
                 mode === 'nat-relay' ? 'sub7-btn-active font-semibold' : 'sub7-nav-btn'
@@ -549,14 +585,16 @@ export function RemoteFilesView({
           </div>
 
           {mode === 'nat-relay' ? (
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <label htmlFor="files-session-id" className="text-xs text-zinc-300 shrink-0">
                 Session:
               </label>
               <input
+                ref={sessionInputRef}
                 id="files-session-id"
                 type="text"
                 value={sessionId}
+                placeholder="Unique session name"
                 onChange={(e) => {
                   setSessionId(e.target.value);
                   onSessionIdChange(e.target.value);
@@ -569,23 +607,38 @@ export function RemoteFilesView({
                 }}
                 className="sub7-well min-w-0 flex-1 sm:flex-none sm:w-36 min-h-[36px] sm:min-h-0 px-2.5 py-1 font-mono text-xs text-white focus:border-[#737dff] focus:outline-none"
               />
-              <label htmlFor="files-pin" className="text-xs text-zinc-300 shrink-0">
-                PIN:
+              <label htmlFor="files-pin" className="inline-flex items-center gap-1 text-xs font-semibold text-[#7dd3fc] shrink-0">
+                <Lock className="h-3 w-3 shrink-0" />
+                <span>PIN:</span>
               </label>
-              <input
-                id="files-pin"
-                type="password"
-                value={pin}
-                placeholder="Optional"
-                onChange={(e) => setPin(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    e.preventDefault();
-                    connectViewer('nat-relay', sessionId);
-                  }
-                }}
-                className="sub7-well w-20 sm:w-24 min-h-[36px] sm:min-h-0 px-2.5 py-1 font-mono text-xs text-white focus:border-[#737dff] focus:outline-none"
-              />
+              <div className="flex items-center gap-1">
+                <input
+                  ref={pinInputRef}
+                  id="files-pin"
+                  type={showPin ? 'text' : 'password'}
+                  value={pin}
+                  placeholder="Required (4+)"
+                  onChange={(e) => setPin(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      connectViewer('nat-relay', sessionId);
+                    }
+                  }}
+                  className={`sub7-well w-24 sm:w-28 min-h-[36px] sm:min-h-0 px-2.5 py-1 font-mono text-xs text-white focus:border-[#38bdf8] focus:outline-none ${
+                    pin.trim().length < 4 ? 'border-[#38bdf8]/70' : ''
+                  }`}
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPin((v) => !v)}
+                  title={showPin ? 'Hide PIN' : 'Show PIN'}
+                  aria-label={showPin ? 'Hide PIN' : 'Show PIN'}
+                  className="sub7-btn inline-flex min-h-[36px] sm:min-h-0 items-center justify-center px-2 py-1 text-xs cursor-pointer"
+                >
+                  {showPin ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                </button>
+              </div>
             </div>
           ) : (
             <div className="flex items-center gap-2">
@@ -753,18 +806,24 @@ export function RemoteFilesView({
                       <div className="font-mono text-xs text-white truncate">{s.sessionId}</div>
                       <div className="text-[11px] text-zinc-400 truncate">{s.hostLabel}</div>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setMode('nat-relay');
-                        onModeChange?.('nat-relay');
-                        setSessionId(s.sessionId);
-                        connectViewer('nat-relay', s.sessionId);
-                      }}
-                      className="sub7-btn px-2.5 py-1 text-xs whitespace-nowrap shrink-0 cursor-pointer"
-                    >
-                      Open
-                    </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMode('nat-relay');
+                          onModeChange?.('nat-relay');
+                          setSessionId(s.sessionId);
+                          onSessionIdChange(s.sessionId);
+                          if (pin.trim().length >= 4) {
+                            connectViewer('nat-relay', s.sessionId);
+                          } else {
+                            setErrorMsg(`Enter the PIN for session "${s.sessionId}" above and click Connect.`);
+                            pinInputRef.current?.focus();
+                          }
+                        }}
+                        className="sub7-btn px-2.5 py-1 text-xs whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        Open
+                      </button>
                   </div>
                 ))}
               </div>
@@ -873,12 +932,13 @@ export function RemoteFilesView({
               <div className="max-w-md space-y-1.5">
                 <h2 className="text-base font-semibold text-white">
                   {wsState === 'connected'
-                    ? `Waiting for Host PC on Session "${sessionId}"`
-                    : 'Connect to Browse Remote Files'}
+                    ? `Waiting for Host PC on "${sessionId}"`
+                    : 'Enter Unique Session & PIN to Browse Files'}
                 </h2>
                 <p className="text-xs leading-relaxed text-zinc-100">
-                  Run <code className="text-[#7dd3fc]">agent-nat.mjs</code> or{' '}
-                  <code className="text-[#7dd3fc]">desktop-host.mjs</code> on your target computer to navigate directories and download files, or explore the loopback file sandbox now.
+                  {wsState === 'connected'
+                    ? 'Run agent-nat.mjs with matching Session Name and PIN on your target computer to navigate directories and download files.'
+                    : 'Connections never start automatically. Enter your unique Session Name and PIN above and click Connect, or explore the loopback file sandbox.'}
                 </p>
               </div>
               <div className="flex flex-wrap items-center justify-center gap-2">

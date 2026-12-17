@@ -11,14 +11,20 @@ export function HostAgentsView({ defaultSessionId }: HostAgentsViewProps) {
   const { user } = useAuth();
   const [selectedStack, setSelectedStack] = useState<AgentStackId>('direct-screenshots-koffi');
   const [port, setPort] = useState(8080);
-  const [sessionId, setSessionId] = useState(defaultSessionId);
-  const [pin, setPin] = useState('');
+  const [sessionId, setSessionId] = useState(() => {
+    const clean = defaultSessionId.trim();
+    if (clean) return clean;
+    return `sub-${Math.random().toString(36).slice(2, 8)}`;
+  });
+  const [pin, setPin] = useState(() => String(100000 + Math.floor(Math.random() * 900000)));
   const [fps, setFps] = useState(20);
   const [copiedKey, setCopiedKey] = useState<'install' | 'code' | null>(null);
   const [mobilePane, setMobilePane] = useState<'code' | 'setup'>('code');
 
   useEffect(() => {
-    setSessionId(defaultSessionId);
+    if (defaultSessionId.trim()) {
+      setSessionId(defaultSessionId);
+    }
   }, [defaultSessionId]);
 
   const defaultWsUrl = useMemo(() => {
@@ -38,7 +44,7 @@ export function HostAgentsView({ defaultSessionId }: HostAgentsViewProps) {
       template.generateCode({
         port,
         wsUrl: wsUrl.trim() || defaultWsUrl,
-        sessionId: sessionId.trim() || 'desk-main',
+        sessionId: sessionId.trim(),
         pin: pin.trim(),
         fps,
         hostKey: user?.hostKey,
@@ -192,16 +198,16 @@ export function HostAgentsView({ defaultSessionId }: HostAgentsViewProps) {
 
         <div className="grid grid-cols-2 gap-2.5">
           <div className="space-y-1">
-            <label htmlFor="agent-pin" className="block text-xs font-medium text-zinc-400">
-              PIN
+            <label htmlFor="agent-pin" className="block text-xs font-medium text-[#7dd3fc]">
+              PIN (Required · 4+ chars)
             </label>
             <input
               id="agent-pin"
               type="text"
               value={pin}
-              placeholder="None"
+              placeholder="Min 4 chars"
               onChange={(e) => setPin(e.target.value)}
-              className="sub7-well w-full min-h-[38px] px-2.5 py-1.5 font-mono text-xs text-white focus:border-[#737dff] focus:outline-none"
+              className="sub7-well w-full min-h-[38px] border-[#38bdf8]/70 px-2.5 py-1.5 font-mono text-xs text-white focus:border-[#737dff] focus:outline-none"
             />
           </div>
           <div className="space-y-1">
@@ -312,7 +318,7 @@ export function HostAgentsView({ defaultSessionId }: HostAgentsViewProps) {
                 </div>
                 <div className="flex justify-between gap-2">
                   <span>Session ID</span>
-                  <span className="font-mono text-white">{sessionId.trim() || 'desk-main'}</span>
+                  <span className="font-mono text-white">{sessionId.trim() || '—'}</span>
                 </div>
                 <div className="flex justify-between gap-2">
                   <span>Outbound Port</span>

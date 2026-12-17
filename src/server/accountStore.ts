@@ -96,7 +96,6 @@ export const FREE_LOCKED_FEATURES = [
   'funny',
   'pranks',
   'recording',
-  'pin',
 ] as const;
 
 export const BILLING_CATALOG: Record<BillingItemId, BillingCatalogEntry> = {

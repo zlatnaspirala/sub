@@ -40,6 +40,7 @@ import {
   RotateCcw,
   RotateCw,
   Search,
+  ShieldCheck,
   Smile,
   Speaker,
   Square,
@@ -105,6 +106,31 @@ const MAX_PING_HISTORY = 32;
 const PING_INTERVAL_MS = 1000;
 const PING_TIMEOUT_MS = 4000;
 
+function makeUniqueSessionId(): string {
+  const alphabet = 'abcdefghjkmnpqrstuvwxyz23456789';
+  const bytes = new Uint8Array(8);
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < bytes.length; i += 1) bytes[i] = Math.floor(Math.random() * 256);
+  }
+  let out = 'sub-';
+  for (let i = 0; i < bytes.length; i += 1) {
+    out += alphabet[bytes[i] % alphabet.length];
+  }
+  return out;
+}
+
+function makeRandomPin(): string {
+  const buf = new Uint32Array(1);
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    crypto.getRandomValues(buf);
+  } else {
+    buf[0] = Math.floor(Math.random() * 900000);
+  }
+  return String(100000 + (buf[0] % 900000));
+}
+
 interface LiveStudioViewProps {
   initialRole?: PeerRole;
   initialSessionId: string;
@@ -148,10 +174,15 @@ export function LiveStudioView({
   const [directWsUrl, setDirectWsUrl] = useState(initialWsUrl?.trim() || 'ws://192.168.1.50:8080/ws');
   const [sessionId, setSessionId] = useState(initialSessionId);
   const [pin, setPin] = useState('');
+  const [showPin, setShowPin] = useState(false);
   const [wsState, setWsState] = useState<'disconnected' | 'connecting' | 'connected'>('disconnected');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [sessionSavedNotice, setSessionSavedNotice] = useState<string | null>(null);
   const sessionNoticeTimerRef = useRef<number | null>(null);
+  const sessionInputRef = useRef<HTMLInputElement | null>(null);
+  const pinInputRef = useRef<HTMLInputElement | null>(null);
+  const gateSessionInputRef = useRef<HTMLInputElement | null>(null);
+  const gatePinInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     setSessionId(initialSessionId);
@@ -295,7 +326,12 @@ export function LiveStudioView({
     url.searchParams.set('view', 'studio');
     url.searchParams.set('client', '1');
     url.searchParams.set('mode', mode);
-    url.searchParams.set('session', sessionId.trim() || 'desk-main');
+    const clean = sessionId.trim();
+    if (clean) {
+      url.searchParams.set('session', clean);
+    } else {
+      url.searchParams.delete('session');
+    }
     if (mode === 'direct-node' && directWsUrl.trim()) {
       url.searchParams.set('ws', directWsUrl.trim());
     } else {
@@ -315,11 +351,24 @@ export function LiveStudioView({
   );
 
   const handleDownloadNatAgent = useCallback(() => {
+    const cleanSess = sessionId.trim().toLowerCase().replace(/[^a-z0-9-_]/g, '');
+    const cleanPin = pin.trim();
+    if (cleanSess.length < 3) {
+      setErrorMsg('Enter a unique Session Name (3+ characters) before downloading agent-nat.mjs.');
+      (gateSessionInputRef.current ?? sessionInputRef.current)?.focus();
+      return;
+    }
+    if (cleanPin.length < 4) {
+      setErrorMsg('Enter a Session PIN (4+ characters) before downloading agent-nat.mjs.');
+      (gatePinInputRef.current ?? pinInputRef.current)?.focus();
+      return;
+    }
+    setErrorMsg(null);
     const code = natAgentTemplate.generateCode({
       port: 8080,
       wsUrl: defaultRelayWsUrl,
-      sessionId: sessionId.trim() || 'desk-main',
-      pin: pin.trim(),
+      sessionId: cleanSess,
+      pin: cleanPin,
       fps: 24,
       hostKey: user?.hostKey,
     });
@@ -335,11 +384,24 @@ export function LiveStudioView({
   }, [defaultRelayWsUrl, natAgentTemplate, pin, sessionId, user?.hostKey]);
 
   const handleDownloadAudioAgent = useCallback(() => {
+    const cleanSess = sessionId.trim().toLowerCase().replace(/[^a-z0-9-_]/g, '');
+    const cleanPin = pin.trim();
+    if (cleanSess.length < 3) {
+      setErrorMsg('Enter a unique Session Name (3+ characters) before downloading audio-host.mjs.');
+      (gateSessionInputRef.current ?? sessionInputRef.current)?.focus();
+      return;
+    }
+    if (cleanPin.length < 4) {
+      setErrorMsg('Enter a Session PIN (4+ characters) before downloading audio-host.mjs.');
+      (gatePinInputRef.current ?? pinInputRef.current)?.focus();
+      return;
+    }
+    setErrorMsg(null);
     const code = audioAgentTemplate.generateCode({
       port: 8080,
       wsUrl: defaultRelayWsUrl,
-      sessionId: sessionId.trim() || 'desk-main',
-      pin: pin.trim(),
+      sessionId: cleanSess,
+      pin: cleanPin,
       fps: 24,
       hostKey: user?.hostKey,
     });
@@ -862,25 +924,30 @@ export function LiveStudioView({
 
   const connectViewer = useCallback(
     (targetMode: ConnectionMode, targetUrlOrSession: string) => {
-      disconnectWs();
-      setErrorMsg(null);
-      setTotalFrames(0);
-      setFrameResolution({ w: 0, h: 0 });
-      setWsState('connecting');
-
       let resolvedRelaySession = '';
+      const cleanPin = pin.trim();
       if (targetMode === 'nat-relay') {
-        resolvedRelaySession =
-          targetUrlOrSession.trim().toLowerCase().replace(/[^a-z0-9-_]/g, '') ||
-          user?.defaultSessionId ||
-          'desk-main';
+        resolvedRelaySession = targetUrlOrSession
+          .trim()
+          .toLowerCase()
+          .replace(/[^a-z0-9-_]/g, '');
+        if (resolvedRelaySession.length < 3) {
+          setErrorMsg('Enter a unique Session Name (at least 3 letters/numbers) before connecting.');
+          (gateSessionInputRef.current ?? sessionInputRef.current)?.focus();
+          return;
+        }
+        if (cleanPin.length < 4) {
+          setErrorMsg('Enter your Session PIN (at least 4 characters) to connect securely.');
+          (gatePinInputRef.current ?? pinInputRef.current)?.focus();
+          return;
+        }
         setSessionId(resolvedRelaySession);
         onSessionIdChange(resolvedRelaySession);
 
         if (
           token &&
           user &&
-          resolvedRelaySession.length >= 2 &&
+          resolvedRelaySession.length >= 3 &&
           resolvedRelaySession !== user.defaultSessionId
         ) {
           const ownerName = user.displayName;
@@ -897,6 +964,12 @@ export function LiveStudioView({
           });
         }
       }
+
+      disconnectWs();
+      setErrorMsg(null);
+      setTotalFrames(0);
+      setFrameResolution({ w: 0, h: 0 });
+      setWsState('connecting');
 
       const url = targetMode === 'direct-node' ? targetUrlOrSession.trim() : defaultRelayWsUrl;
       let ws: WebSocket;
@@ -1133,7 +1206,26 @@ export function LiveStudioView({
         } else if (msg.type === 'host:schedule-state') {
           setScheduleState(msg as HostScheduleStateMessage);
         } else if (msg.type === 'session:error') {
-          setErrorMsg(msg.message);
+          const errMessage = msg.message;
+          const fatalJoinError =
+            msg.code === 'INVALID_PIN' ||
+            msg.code === 'PIN_REQUIRED' ||
+            msg.code === 'INVALID_SESSION_ID' ||
+            msg.code === 'VIEWER_LIMIT_REACHED' ||
+            msg.code === 'QUOTA_EXCEEDED';
+          if (fatalJoinError) {
+            disconnectWs();
+          }
+          setErrorMsg(errMessage);
+          if (msg.code === 'INVALID_PIN' || msg.code === 'PIN_REQUIRED') {
+            window.setTimeout(() => {
+              (gatePinInputRef.current ?? pinInputRef.current)?.focus();
+            }, 30);
+          } else if (msg.code === 'INVALID_SESSION_ID') {
+            window.setTimeout(() => {
+              (gateSessionInputRef.current ?? sessionInputRef.current)?.focus();
+            }, 30);
+          }
         }
       };
 
@@ -1158,13 +1250,17 @@ export function LiveStudioView({
     [defaultRelayWsUrl, disconnectWs, onSessionIdChange, pin, saveSessionName, sendPing, token, updateThroughputStats, user],
   );
 
-  // Auto-connect to the selected real remote desktop session/host on mount
+  // Never auto-connect on load: focus PIN (if unique session is already set) or Session Name
   useEffect(() => {
-    if (initialMode === 'direct-node' && initialWsUrl?.trim()) {
-      connectViewer('direct-node', initialWsUrl.trim());
-    } else {
-      connectViewer('nat-relay', initialSessionId);
-    }
+    if (mode !== 'nat-relay') return;
+    const timer = window.setTimeout(() => {
+      if (sessionId.trim().length >= 3) {
+        gatePinInputRef.current?.focus();
+      } else {
+        gateSessionInputRef.current?.focus();
+      }
+    }, 50);
+    return () => window.clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -1515,7 +1611,7 @@ export function LiveStudioView({
               onClick={() => {
                 setMode('nat-relay');
                 onModeChange?.('nat-relay');
-                connectViewer('nat-relay', sessionId);
+                disconnectWs();
               }}
               className={`min-h-[36px] sm:min-h-0 px-2.5 py-1 text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer ${
                 mode === 'nat-relay'
@@ -1545,14 +1641,16 @@ export function LiveStudioView({
           </div>
 
           {mode === 'nat-relay' ? (
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <label htmlFor="relay-session-id" className="text-xs text-zinc-300 shrink-0">
                 Session:
               </label>
               <input
+                ref={sessionInputRef}
                 id="relay-session-id"
                 type="text"
                 value={sessionId}
+                placeholder="Unique session name"
                 onChange={(e) => {
                   setSessionId(e.target.value);
                   onSessionIdChange(e.target.value);
@@ -1565,23 +1663,38 @@ export function LiveStudioView({
                 }}
                 className="sub7-well min-w-0 flex-1 sm:flex-none sm:w-36 min-h-[36px] sm:min-h-0 px-2.5 py-1 font-mono text-xs text-white focus:border-[#737dff] focus:outline-none"
               />
-              <label htmlFor="relay-pin" className="text-xs text-zinc-300 shrink-0">
-                PIN:
+              <label htmlFor="relay-pin" className="inline-flex items-center gap-1 text-xs font-semibold text-[#7dd3fc] shrink-0">
+                <Lock className="h-3 w-3 shrink-0" />
+                <span>PIN:</span>
               </label>
-              <input
-                id="relay-pin"
-                type="password"
-                value={pin}
-                placeholder="Optional"
-                onChange={(e) => setPin(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    e.preventDefault();
-                    connectViewer('nat-relay', sessionId);
-                  }
-                }}
-                className="sub7-well w-20 sm:w-24 min-h-[36px] sm:min-h-0 px-2.5 py-1 font-mono text-xs text-white focus:border-[#737dff] focus:outline-none"
-              />
+              <div className="flex items-center gap-1">
+                <input
+                  ref={pinInputRef}
+                  id="relay-pin"
+                  type={showPin ? 'text' : 'password'}
+                  value={pin}
+                  placeholder="Required (4+)"
+                  onChange={(e) => setPin(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      connectViewer('nat-relay', sessionId);
+                    }
+                  }}
+                  className={`sub7-well w-24 sm:w-28 min-h-[36px] sm:min-h-0 px-2.5 py-1 font-mono text-xs text-white focus:border-[#38bdf8] focus:outline-none ${
+                    pin.trim().length < 4 ? 'border-[#38bdf8]/70' : ''
+                  }`}
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPin((v) => !v)}
+                  title={showPin ? 'Hide PIN' : 'Show PIN'}
+                  aria-label={showPin ? 'Hide PIN' : 'Show PIN'}
+                  className="sub7-btn inline-flex min-h-[36px] sm:min-h-0 items-center justify-center px-2 py-1 text-xs cursor-pointer"
+                >
+                  {showPin ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                </button>
+              </div>
             </div>
           ) : (
             <div className="flex items-center gap-2">
@@ -2085,35 +2198,175 @@ export function LiveStudioView({
                     <div className="sub7-panel w-full max-w-xl overflow-hidden">
                       <div className="sub7-titlebar flex items-center justify-between gap-2 px-3.5 py-2">
                         <div className="flex items-center gap-2">
-                          <MonitorIcon className="h-4 w-4 text-[#7dd3fc]" />
+                          {wsState === 'disconnected' && mode === 'nat-relay' ? (
+                            <ShieldCheck className="h-4 w-4 text-[#7dd3fc]" />
+                          ) : (
+                            <MonitorIcon className="h-4 w-4 text-[#7dd3fc]" />
+                          )}
                           <h2 className="text-sm font-semibold text-white">
-                            {mode === 'nat-relay'
-                              ? `Waiting for Real PC on Session "${sessionId}"`
-                              : 'Connect to Direct Node.js Host on Target PC'}
+                            {wsState === 'disconnected' && mode === 'nat-relay'
+                              ? 'Private Session & PIN Required'
+                              : mode === 'nat-relay'
+                                ? `Waiting for Host PC on "${sessionId}"`
+                                : 'Connect to Direct Node.js Host on Target PC'}
                           </h2>
                         </div>
                         <span className="font-mono text-[11px] text-[#7dd3fc]">
-                          {wsState === 'connected' ? 'Bridge Ready' : wsState}
+                          {wsState === 'connected' ? 'PIN Verified · Bridge Ready' : 'Standby · No Auto-Connect'}
                         </span>
                       </div>
 
-                      <div className="bg-[#06407a] p-3 md:p-4 space-y-2.5 md:space-y-3">
-                        <p className="md:hidden text-xs text-zinc-100">
-                          Run Node.js host agent on target PC:
-                        </p>
-                        <p className="hidden md:block text-xs leading-relaxed text-zinc-100">
-                          This web app runs in a headless cloud container with no physical monitor. To share a{' '}
-                          <strong className="text-white">real full-screen desktop with OS mouse &amp; keyboard control</strong>{' '}
-                          (or <strong className="text-white">audio-only system sound</strong>), run a Node.js host on your PC:
-                        </p>
-
-                        {mode === 'nat-relay' ? (
+                      <div className="bg-[#06407a] p-3.5 md:p-4 space-y-3">
+                        {mode === 'nat-relay' && wsState === 'disconnected' ? (
                           <>
+                            <p className="text-xs leading-relaxed text-zinc-100">
+                              Connections never start automatically. Enter a{' '}
+                              <strong className="text-white">unique Session Name</strong> and a{' '}
+                              <strong className="text-white">Session PIN (4+ characters)</strong> matching your host PC.
+                            </p>
+
+                            <form
+                              onSubmit={(e) => {
+                                e.preventDefault();
+                                connectViewer('nat-relay', sessionId);
+                              }}
+                              className="sub7-well p-3 space-y-2.5 bg-black/90"
+                            >
+                              <div className="grid gap-2.5 sm:grid-cols-2">
+                                <div className="space-y-1">
+                                  <div className="flex items-center justify-between gap-2">
+                                    <label htmlFor="gate-session-id" className="text-[11px] font-medium text-zinc-300">
+                                      Unique Session Name
+                                    </label>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        const nextId = makeUniqueSessionId();
+                                        setSessionId(nextId);
+                                        onSessionIdChange(nextId);
+                                        setErrorMsg(null);
+                                        gatePinInputRef.current?.focus();
+                                      }}
+                                      className="font-mono text-[11px] text-[#7dd3fc] hover:text-white underline underline-offset-2 cursor-pointer"
+                                    >
+                                      Generate Unique
+                                    </button>
+                                  </div>
+                                  <input
+                                    ref={gateSessionInputRef}
+                                    id="gate-session-id"
+                                    type="text"
+                                    value={sessionId}
+                                    placeholder="e.g. studio-8k4m"
+                                    onChange={(e) => {
+                                      setSessionId(e.target.value);
+                                      onSessionIdChange(e.target.value);
+                                    }}
+                                    className="sub7-well w-full min-h-[40px] px-2.5 py-1.5 font-mono text-xs text-white focus:border-[#737dff] focus:outline-none"
+                                  />
+                                </div>
+
+                                <div className="space-y-1">
+                                  <div className="flex items-center justify-between gap-2">
+                                    <label htmlFor="gate-pin" className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#7dd3fc]">
+                                      <Lock className="h-3 w-3 shrink-0" />
+                                      <span>Session PIN (Required)</span>
+                                    </label>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setPin(makeRandomPin());
+                                        setShowPin(true);
+                                        setErrorMsg(null);
+                                      }}
+                                      className="font-mono text-[11px] text-[#7dd3fc] hover:text-white underline underline-offset-2 cursor-pointer"
+                                    >
+                                      Generate PIN
+                                    </button>
+                                  </div>
+                                  <div className="flex items-center gap-1.5">
+                                    <input
+                                      ref={gatePinInputRef}
+                                      id="gate-pin"
+                                      type={showPin ? 'text' : 'password'}
+                                      value={pin}
+                                      placeholder="Min 4 characters"
+                                      onChange={(e) => setPin(e.target.value)}
+                                      className="sub7-well w-full min-h-[40px] border-[#38bdf8] px-2.5 py-1.5 font-mono text-xs text-white focus:border-[#7dd3fc] focus:outline-none"
+                                    />
+                                    <button
+                                      type="button"
+                                      onClick={() => setShowPin((v) => !v)}
+                                      title={showPin ? 'Hide PIN' : 'Show PIN'}
+                                      aria-label={showPin ? 'Hide PIN' : 'Show PIN'}
+                                      className="sub7-btn inline-flex min-h-[40px] items-center justify-center px-2.5 py-1.5 text-xs shrink-0 cursor-pointer"
+                                    >
+                                      {showPin ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                                    </button>
+                                  </div>
+                                </div>
+                              </div>
+
+                              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                                <span className="font-mono text-[11px] text-zinc-400">
+                                  PIN verification is enforced server-side on every connection.
+                                </span>
+                                <button
+                                  type="submit"
+                                  className="sub7-btn-active inline-flex min-h-[40px] items-center gap-1.5 px-4 py-1.5 text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+                                >
+                                  <Lock className="h-3.5 w-3.5" />
+                                  <span>Connect with PIN</span>
+                                </button>
+                              </div>
+                            </form>
+
+                            <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <button
+                                  type="button"
+                                  onClick={handleDownloadNatAgent}
+                                  className="sub7-btn inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium cursor-pointer"
+                                >
+                                  <Download className="h-3.5 w-3.5 text-[#38bdf8]" />
+                                  <span>Download agent-nat.mjs</span>
+                                </button>
+                                {onNavigateToAgents && (
+                                  <button
+                                    type="button"
+                                    onClick={onNavigateToAgents}
+                                    className="sub7-btn px-3 py-1.5 text-xs font-medium cursor-pointer"
+                                  >
+                                    All Host Scripts
+                                  </button>
+                                )}
+                              </div>
+
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setMode('direct-node');
+                                  onModeChange?.('direct-node');
+                                  setDirectWsUrl(defaultLoopbackWsUrl);
+                                  onDirectWsUrlChange?.(defaultLoopbackWsUrl);
+                                  connectViewer('direct-node', defaultLoopbackWsUrl);
+                                }}
+                                className="text-[11px] text-[#7dd3fc] hover:text-white underline cursor-pointer"
+                              >
+                                Test Loopback Engine Only
+                              </button>
+                            </div>
+                          </>
+                        ) : mode === 'nat-relay' ? (
+                          <>
+                            <p className="hidden md:block text-xs leading-relaxed text-zinc-100">
+                              Session <code className="text-white font-semibold">{sessionId}</code> is PIN-locked and waiting. Run your configured Node.js host on the target PC with the same Session Name &amp; PIN:
+                            </p>
                             <div className="sub7-well p-2.5 space-y-1.5">
                               <div className="flex items-center justify-between text-[11px] text-zinc-300">
                                 <span>
                                   <span className="md:hidden">Install &amp; run</span>
-                                  <span className="hidden md:inline">1. Download pre-configured agent (auto-connects to this URL)</span>
+                                  <span className="hidden md:inline">1. Download pre-configured agent (auto-connects with your Session &amp; PIN)</span>
                                 </span>
                                 <button
                                   type="button"
@@ -3752,18 +4005,29 @@ export function LiveStudioView({
                               <span className="font-mono text-xs font-medium text-white truncate">
                                 {s.sessionId}
                               </span>
+                              {s.hasPin && (
+                                <Lock className="h-3 w-3 text-[#7dd3fc] shrink-0" aria-label="PIN protected" />
+                              )}
                             </div>
                             <div className="mt-0.5 text-[11px] text-zinc-400 truncate">
                               {s.hostLabel}
                               {s.width > 0 ? ` · ${s.width}×${s.height}` : ''}
+                              {s.hasPin ? ' · PIN Locked' : ''}
                             </div>
                           </div>
                           <button
                             type="button"
                             onClick={() => {
                               setMode('nat-relay');
+                              onModeChange?.('nat-relay');
                               setSessionId(s.sessionId);
-                              connectViewer('nat-relay', s.sessionId);
+                              onSessionIdChange(s.sessionId);
+                              if (pin.trim().length >= 4) {
+                                connectViewer('nat-relay', s.sessionId);
+                              } else {
+                                setErrorMsg(`Enter the PIN for session "${s.sessionId}" and click Connect.`);
+                                (gatePinInputRef.current ?? pinInputRef.current)?.focus();
+                              }
                             }}
                             className="sub7-btn px-2.5 py-1 text-xs whitespace-nowrap shrink-0 cursor-pointer"
                           >

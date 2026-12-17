@@ -63,6 +63,7 @@ interface ClientSocketMeta {
   role: PeerRole | null;
   userId: string | null;
   ipKey: string;
+  viewerPin?: string;
 }
 
 interface RoomState {
@@ -2250,11 +2251,21 @@ async function startServer(): Promise<void> {
 
       if (msg.type === 'session:join') {
         const cleanId = msg.sessionId.trim().toLowerCase().replace(/[^a-z0-9-_]/g, '');
-        if (!cleanId) {
+        if (cleanId.length < 3) {
           sendJson(ws, {
             type: 'session:error',
             code: 'INVALID_SESSION_ID',
-            message: 'Session ID must contain letters, numbers, hyphens, or underscores.',
+            message: 'Unique Session Name must be at least 3 characters (letters, numbers, hyphens, or underscores).',
+          });
+          return;
+        }
+
+        const cleanPin = (msg.pin ?? '').trim();
+        if (cleanPin.length < 4) {
+          sendJson(ws, {
+            type: 'session:error',
+            code: 'PIN_REQUIRED',
+            message: 'A Session PIN (at least 4 characters) is required for security.',
           });
           return;
         }
@@ -2277,7 +2288,7 @@ async function startServer(): Promise<void> {
         if (!room) {
           room = {
             sessionId: cleanId,
-            pin: (msg.pin ?? '').trim(),
+            pin: cleanPin,
             host: null,
             hostUserId: null,
             hostLabel: msg.hostLabel?.trim() || 'Desktop Host',
@@ -2312,7 +2323,7 @@ async function startServer(): Promise<void> {
             tickCounter: 0,
           };
           rooms.set(cleanId, room);
-          recordAudit('relay', 'room:created', `Relay room "${cleanId}" created (${msg.role})`);
+          recordAudit('relay', 'room:created', `Relay room "${cleanId}" created (${msg.role}, PIN-protected)`);
         }
 
         if (msg.role === 'host') {
@@ -2341,11 +2352,26 @@ async function startServer(): Promise<void> {
             room.activeMonitorIndex = msg.activeMonitorIndex;
           }
 
-          // Refresh entitlement before deciding PIN allowance
+          // PIN protection is enforced on every tier (Free, Pack, Pro)
+          room.pin = cleanPin;
           await refreshRoomEntitlement(room);
-          room.pin = room.tier === 'free' ? '' : (msg.pin ?? '').trim();
+
+          // Disconnect any pre-joined viewers whose PIN does not match the host PIN
+          for (const [viewerId, viewerMeta] of room.viewers.entries()) {
+            if ((viewerMeta.viewerPin ?? '') !== room.pin) {
+              room.viewers.delete(viewerId);
+              viewerMeta.sessionId = null;
+              viewerMeta.role = null;
+              sendJson(viewerMeta.ws, {
+                type: 'session:error',
+                code: 'INVALID_PIN',
+                message: 'Incorrect session PIN for this host.',
+              });
+              viewerMeta.ws.close(4003, 'Invalid PIN');
+            }
+          }
         } else {
-          if (room.pin.length > 0 && (msg.pin ?? '').trim() !== room.pin) {
+          if (room.pin.length > 0 && cleanPin !== room.pin) {
             sendJson(ws, {
               type: 'session:error',
               code: 'INVALID_PIN',
@@ -2353,6 +2379,7 @@ async function startServer(): Promise<void> {
             });
             return;
           }
+          meta.viewerPin = cleanPin;
           room.viewers.set(meta.id, meta);
           await refreshRoomEntitlement(room);
 

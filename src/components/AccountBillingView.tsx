@@ -644,7 +644,7 @@ export function AccountBillingView({
                     Cloud Relay: {Math.round(freeConfig.sessionLimitSec / 60)}m/session ·{' '}
                     {Math.round(freeConfig.dailyLimitSec / 60)}m/day · {freeConfig.maxFps} FPS
                   </li>
-                  <li>1 viewer max · Screen + Mouse/Keyboard + Ping</li>
+                  <li>1 viewer max · Screen + Mouse/Keyboard + Ping + PIN Lock</li>
                   <li className="text-zinc-500">Locked on Cloud: Audio, Webcam, Timers, Kill, Pranks</li>
                 </ul>
               </div>

@@ -114,7 +114,7 @@ const DEFAULT_FREE_CONFIG: FreePlanConfig = {
   dailyLimitSec: 1800,
   maxFps: 12,
   maxViewers: 1,
-  lockedFeatures: ['audio', 'webcam', 'monitor', 'admintask_kill', 'timers', 'autoclicker', 'funny', 'pranks', 'recording', 'pin'],
+  lockedFeatures: ['audio', 'webcam', 'monitor', 'admintask_kill', 'timers', 'autoclicker', 'funny', 'pranks', 'recording'],
 };
 
 const AuthContext = createContext<AuthContextValue | null>(null);
